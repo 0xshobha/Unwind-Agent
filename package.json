@@ -14,7 +14,9 @@
     "test": "node --experimental-strip-types --test test/*.test.ts",
     "buy": "node --experimental-strip-types src/buy.ts",
     "publish:hcs": "node --experimental-strip-types src/hcs.ts",
-    "select": "node --experimental-strip-types src/run-selector.ts"
+    "select": "node --experimental-strip-types src/run-selector.ts",
+    "ens:records": "node --experimental-strip-types src/ens-records.ts",
+    "identity:register": "node --experimental-strip-types src/register-identity.ts"
   },
   "dependencies": {
     "@hiero-ledger/sdk": "2.90.1",
@@ -22,7 +24,8 @@
     "@x402/express": "2.33.0",
     "@x402/fetch": "2.33.0",
     "@x402/hedera": "2.33.0",
-    "express": "5.3.0"
+    "express": "5.3.0",
+    "viem": "2.58.10"
   },
   "devDependencies": {
     "@types/express": "5.0.6",

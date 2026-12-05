@@ -2,7 +2,7 @@
 
 ## Local build
 
-The current implementation serves Hedera testnet token-control reports using live Mirror Node data. Reports identify token controls such as pause, freeze, and supply keys and include the source URL. The architecture below describes the broader Clade proposal. Testnet provisioning for new fleet accounts, treasury, ENS, and governance are still planned.
+The current implementation serves Hedera testnet token-control reports using live Mirror Node data. Reports identify token controls such as pause, freeze, and supply keys and include the source URL. The architecture below describes the broader Clade proposal. Testnet provisioning for new fleet accounts, live name and account setup, treasury, and governance are still pending.
 
 Requires Node 22 and pnpm 10.34.5.
 
@@ -49,6 +49,12 @@ A decision combines live token controls with a structured Forge assessment and t
 ### Selector
 
 Run `pnpm select <fleet-file>` after a three-hour UTC epoch closes. The JSON file is an array of at least two entries with `label`, `account`, `price`, `min`, and `max`. Prices are tinybar strings. Use a ledger path covering the agents you evaluate. The selector uses confirmed outside sales, observed operating costs and live Mirror Node balances. It writes one decision per epoch and leaves at least two active agents. The decision is available at `GET /api/fleet`. An instance with `CLADE_SELECTOR_ENFORCE=1` applies its own pause and price to quant routes. A child candidate is a proposal and is not provisioned by this command.
+
+### ERC-8004 and ENSv2 discovery
+
+Use `pnpm identity:register <HTTPS-endpoint> <Hedera-EVM-wallet>` to simulate ERC-8004 registration on Hedera testnet. Append `--send` only when you intend to sign with the configured testnet identity wallet. For an existing Sepolia subname with a Permissioned Resolver attached, set `CLADE_ENS_ROOT` and run `pnpm ens:records <agent-config.json>`. Include `name`, `endpoint`, `price` (tinybar string), `wallet`, `id` (ERC-8004 ID string), `context`, and `status` in the JSON file. The command prepares resolver transactions for the authorized signer. It checks that the wallet has an active Hedera account and matches the ERC-8004 registration.
+
+After setting the records, buy using `pnpm buy <agent-name.eth> <token-id>`. Pin the deployment with `BUYER_TRUSTED_ORIGIN` and set the buyer's own cap. The client checks the Sepolia name, Hedera account, ERC-8004 wallet, HBAR preference, and the lower of the two price limits before signing. [ENSv2 resolver](https://docs.ens.domains/ensv2/permissioned-resolver/) · [ERC-8004 deployments](https://github.com/erc-8004/erc-8004-contracts)
 
 ## Agentic Markets build plan
 
