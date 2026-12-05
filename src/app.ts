@@ -204,6 +204,7 @@ export async function createCladeService(env: NodeJS.ProcessEnv, dependencies: {
     const decision = selector.latestEpoch() ?? null;
     response.json({
       decision, epochs: selector.epochs(genealogyTopic), births: selector.births(genealogyTopic), retirements: selector.retirements(genealogyTopic),
+      bootstraps: selector.bootstraps(genealogyTopic),
       epochPublication: decision && genealogyTopic ? selector.epochPublication(decision.epoch, genealogyTopic) : null,
     } satisfies FleetSnapshot);
   });

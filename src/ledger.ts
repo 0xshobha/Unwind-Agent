@@ -1,4 +1,4 @@
-import type { EpochDecision, FleetBirth, FleetRetirement, LedgerEntry, LedgerSnapshot, Settlement, TreasurySettlement, TreasurySwapFailure, WalletRelay } from "./contracts.ts";
+import type { EpochDecision, FleetBirth, FleetBootstrap, FleetRetirement, LedgerEntry, LedgerSnapshot, Settlement, TreasurySettlement, TreasurySwapFailure, WalletRelay } from "./contracts.ts";
 import { createHash } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
@@ -165,6 +165,21 @@ export function openLedger(path: string, team: ReadonlySet<string>, independent:
       sequence TEXT,
       PRIMARY KEY (topic, birth)
     ) STRICT;
+    CREATE TABLE IF NOT EXISTS fleet_bootstraps (
+      tx TEXT PRIMARY KEY,
+      label TEXT NOT NULL UNIQUE,
+      account TEXT NOT NULL UNIQUE,
+      consensus_timestamp TEXT NOT NULL,
+      evidence TEXT NOT NULL
+    ) STRICT;
+    CREATE TABLE IF NOT EXISTS bootstrap_publications (
+      topic TEXT NOT NULL,
+      bootstrap TEXT NOT NULL REFERENCES fleet_bootstraps(tx),
+      tx TEXT NOT NULL,
+      signed_transaction BLOB NOT NULL,
+      sequence TEXT,
+      PRIMARY KEY (topic, bootstrap)
+    ) STRICT;
     CREATE TABLE IF NOT EXISTS fleet_retirements (
       account TEXT PRIMARY KEY,
       epoch INTEGER NOT NULL REFERENCES selector_epochs(epoch),
@@ -306,6 +321,7 @@ export function openLedger(path: string, team: ReadonlySet<string>, independent:
   const epochById = db.prepare("SELECT decision FROM selector_epochs WHERE epoch = ?");
   const epochPublication = db.prepare("SELECT sequence FROM epoch_publications WHERE epoch = ? AND topic = ? AND sequence IS NOT NULL");
   const birthPublication = db.prepare("SELECT sequence FROM birth_publications WHERE birth = ? AND topic = ? AND sequence IS NOT NULL");
+  const bootstrapPublication = db.prepare("SELECT sequence FROM bootstrap_publications WHERE bootstrap = ? AND topic = ? AND sequence IS NOT NULL");
   const retirementPublication = db.prepare("SELECT sequence FROM retirement_publications WHERE retirement = ? AND topic = ? AND sequence IS NOT NULL");
 
   function confirmedPublication(query: StatementSync, reference: number | string, topic?: string) {
@@ -326,6 +342,10 @@ export function openLedger(path: string, team: ReadonlySet<string>, independent:
   const getBirth = db.prepare("SELECT * FROM fleet_births WHERE epoch = ?");
   const listBirths = db.prepare("SELECT * FROM fleet_births ORDER BY epoch DESC LIMIT 30");
   const pendingBirths = db.prepare("SELECT * FROM fleet_births WHERE account IS NULL ORDER BY epoch DESC LIMIT 10");
+  const listBootstraps = db.prepare("SELECT evidence FROM fleet_bootstraps ORDER BY consensus_timestamp DESC LIMIT 30");
+  const existingBootstrap = db.prepare("SELECT evidence FROM fleet_bootstraps WHERE tx = ? OR label = ? OR account = ?");
+  const saveBootstrap = db.prepare("INSERT INTO fleet_bootstraps VALUES (?, ?, ?, ?, ?) ON CONFLICT DO NOTHING");
+  const birthByAgent = db.prepare("SELECT epoch FROM fleet_births WHERE label = ? OR account = ?");
   const confirmBirth = db.prepare(`
     UPDATE fleet_births SET account = ?, consensus_timestamp = ?
     WHERE epoch = ? AND tx = ? AND account IS NULL
@@ -391,9 +411,9 @@ export function openLedger(path: string, team: ReadonlySet<string>, independent:
   }
 
   function publicationQueue<Entry>(
-    table: "settlements" | "fleet_births" | "fleet_retirements" | "selector_epochs" | "treasury_swaps" | "market_events",
-    outbox: "publications" | "birth_publications" | "retirement_publications" | "epoch_publications" | "treasury_publications" | "market_publications",
-    reference: "settlement" | "birth" | "retirement" | "epoch" | "swap" | "market",
+    table: "settlements" | "fleet_births" | "fleet_bootstraps" | "fleet_retirements" | "selector_epochs" | "treasury_swaps" | "market_events",
+    outbox: "publications" | "birth_publications" | "bootstrap_publications" | "retirement_publications" | "epoch_publications" | "treasury_publications" | "market_publications",
+    reference: "settlement" | "birth" | "bootstrap" | "retirement" | "epoch" | "swap" | "market",
     read: (row: Record<string, unknown>) => Entry,
   ) {
     const epoch = reference === "epoch";
@@ -683,9 +703,30 @@ export function openLedger(path: string, team: ReadonlySet<string>, independent:
     pendingBirths() {
       return pendingBirths.all().map(birth);
     },
+    bootstraps(topic?: string) {
+      return listBootstraps.all().map((row) => {
+        const item = JSON.parse(row.evidence as string) as FleetBootstrap;
+        return { ...item, publication: confirmedPublication(bootstrapPublication, item.transaction, topic) };
+      });
+    },
+    recordBootstrap(item: FleetBootstrap) {
+      const { label, account, consensusTimestamp } = item;
+      const tx = normalizeTransactionId(item.transaction);
+      return atomic(() => {
+        if (birthByAgent.get(label, account)) throw new Error("This agent already has a parent-funded birth");
+        const evidence = JSON.stringify({ ...item, transaction: tx });
+        if (saveBootstrap.run(tx, label, account, consensusTimestamp, evidence).changes === 1) return true;
+        if (existingBootstrap.get(tx, label, account)?.evidence !== evidence) throw new Error("This fleet bootstrap conflicts with an existing record");
+        return false;
+      });
+    },
     prepareBirth(item: Omit<FleetBirth, "account" | "consensusTimestamp">, signed: Uint8Array) {
-      return addBirth.run(item.epoch, item.label, item.parent, item.wallet, item.seedTinybar, item.priceTinybar,
-        normalizeTransactionId(item.transaction), signed, item.epoch).changes === 1;
+      const tx = normalizeTransactionId(item.transaction);
+      return atomic(() => {
+        if (existingBootstrap.get(tx, item.label, "")) throw new Error("This child label already belongs to a bootstrapped agent");
+        return addBirth.run(item.epoch, item.label, item.parent, item.wallet, item.seedTinybar, item.priceTinybar,
+          tx, signed, item.epoch).changes === 1;
+      });
     },
     confirmBirth(epoch: number, tx: string, account: string, timestamp: string) {
       if (!isEntityId(account) || account === "0.0.0" || !timestampPattern.test(timestamp)) throw new Error("Invalid account birth evidence");
@@ -729,6 +770,8 @@ export function openLedger(path: string, team: ReadonlySet<string>, independent:
     },
     settlementPublications: publicationQueue("settlements", "publications", "settlement", entry),
     birthPublications: publicationQueue("fleet_births", "birth_publications", "birth", birth),
+    bootstrapPublications: publicationQueue("fleet_bootstraps", "bootstrap_publications", "bootstrap",
+      (row) => JSON.parse(row.evidence as string) as FleetBootstrap),
     retirementPublications: publicationQueue("fleet_retirements", "retirement_publications", "retirement", retirement),
     marketPublications: publicationQueue("market_events", "market_publications", "market",
       (row) => JSON.parse(row.evidence as string) as Record<string, unknown>),

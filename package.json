@@ -27,6 +27,7 @@
     "treasury": "node --experimental-strip-types src/treasury.ts",
     "bootstrap": "node --experimental-strip-types src/bootstrap.ts",
     "rehearsal": "node dist/rehearsal.js",
+    "fleet:record-bootstrap": "node --experimental-strip-types src/record-bootstrap.ts",
     "birth": "node --experimental-strip-types src/birth.ts",
     "retire": "node --experimental-strip-types src/retire.ts"
   },

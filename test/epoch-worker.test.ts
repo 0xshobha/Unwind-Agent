@@ -69,7 +69,7 @@ test("the worker publishes verified lifecycle records and continues to retiremen
   const retirementTx = "0.0.24-1796462050-320372104";
   const timestamp = "1796462052.320372104";
   const hcsTx = "0.0.21-1796462060-320372104";
-  async function publish(kind: "birth" | "retirement") {
+  async function publish(kind: "birth" | "bootstrap" | "retirement") {
     called.push(kind);
     if (kind === "birth") throw new Error("Waiting for Mirror Node");
     assert.equal(state.retirementPublications.prepare(topic, retirementTx, hcsTx, Uint8Array.of(1)), true);

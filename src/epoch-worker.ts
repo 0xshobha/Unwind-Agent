@@ -6,15 +6,19 @@ import { epochSeconds } from "./selector.ts";
 
 const execute = promisify(execFile);
 type EpochStore = Pick<ReturnType<typeof openLedger>, "epoch" | "epochPublications" | "reserveBudget">;
-type LifecycleStore = Pick<ReturnType<typeof openLedger>, "birthPublications" | "retirementPublications">;
+type LifecycleStore = Pick<ReturnType<typeof openLedger>, "birthPublications" | "bootstrapPublications" | "retirementPublications">;
 
 export async function publishLifecycle(
-  state: LifecycleStore, topic: string, publish: (kind: "birth" | "retirement") => Promise<void>,
+  state: LifecycleStore, topic: string, publish: (kind: "birth" | "bootstrap" | "retirement") => Promise<void>,
 ) {
   try {
     if (state.birthPublications.next(topic)) await publish("birth");
   } finally {
-    if (state.retirementPublications.next(topic)) await publish("retirement");
+    try {
+      if (state.bootstrapPublications.next(topic)) await publish("bootstrap");
+    } finally {
+      if (state.retirementPublications.next(topic)) await publish("retirement");
+    }
   }
 }
 

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { Client, PrivateKey, TopicMessageSubmitTransaction, Transaction } from "@hiero-ledger/sdk";
-import { birthFeeCap, checkBirthFunding, readBirthEvidence } from "../src/birth-policy.ts";
+import { birthFeeCap, checkBirthFunding, readBirthEvidence, readBootstrapEvidence } from "../src/birth-policy.ts";
 import type { EpochDecision } from "../src/contracts.ts";
 import { openLedger } from "../src/ledger.ts";
 
@@ -102,4 +102,33 @@ test("signed HCS genealogy preserves the exact topic and public message across r
   } finally {
     client.close();
   }
+});
+
+test("a team-funded bootstrap requires the exact seed and fee debit and queues its own receipt", () => {
+  const input = { label: plan.label, account, payer: plan.parent, transaction: plan.transaction, seedTinybar: plan.seedTinybar };
+  const accountRecord = { account, deleted: false, created_timestamp: timestamp };
+  const tx = { transaction_id: plan.transaction, name: "CRYPTOCREATEACCOUNT", result: "SUCCESS", nonce: 0,
+    scheduled: false, entity_id: account, consensus_timestamp: timestamp, charged_tx_fee: 123,
+    transfers: [{ account, amount: 400_000_000, is_approval: false },
+      { account: plan.parent, amount: -400_000_123, is_approval: false }] };
+  const getProof = () => readBootstrapEvidence({ transactions: [tx] }, accountRecord, input);
+  const proof = getProof();
+  assert.deepEqual(proof, { ...input, feeTinybar: "123", consensusTimestamp: timestamp });
+  assert.equal(readBootstrapEvidence({ transactions: [tx] }, { ...accountRecord, created_timestamp: "1.000000000" }, input), undefined);
+  tx.transfers[1]!.amount++;
+  assert.equal(getProof(), undefined);
+  assert.ok(proof);
+  const ledger = openLedger(":memory:", new Set(), new Set());
+  const topic = "0.0.90";
+  const publication = "0.0.11-1796458581-908000387";
+  try {
+    assert.equal(ledger.recordBootstrap(proof), true);
+    assert.equal(ledger.recordBootstrap(proof), false);
+    assert.throws(() => ledger.recordBootstrap({ ...proof, label: "quant-other" }), /conflicts/);
+    assert.equal(ledger.birthPublications.next(topic), undefined);
+    assert.deepEqual(ledger.bootstrapPublications.next(topic)?.entry, proof);
+    assert.equal(ledger.bootstrapPublications.prepare(topic, proof.transaction, publication, Uint8Array.of(1)), true);
+    assert.equal(ledger.bootstrapPublications.complete(topic, proof.transaction, publication, "9"), true);
+    assert.deepEqual(ledger.bootstraps(topic), [{ ...proof, publication: { topic, sequence: "9" } }]);
+  } finally { ledger.close(); }
 });

@@ -18,8 +18,8 @@ function entity(name: string): string {
 
 async function publish() {
   const kind = process.argv[2] ?? "settlement";
-  if (kind !== "settlement" && kind !== "birth" && kind !== "retirement" && kind !== "epoch" && kind !== "treasury" && kind !== "market") {
-    throw new Error("Usage: pnpm publish:hcs [settlement|birth|retirement|epoch|treasury|market]");
+  if (kind !== "settlement" && kind !== "birth" && kind !== "bootstrap" && kind !== "retirement" && kind !== "epoch" && kind !== "treasury" && kind !== "market") {
+    throw new Error("Usage: pnpm publish:hcs [settlement|birth|bootstrap|retirement|epoch|treasury|market]");
   }
   const topic = entity(kind === "settlement" ? "CLADE_HCS_TOPIC" : kind === "treasury" || kind === "market" ? "CLADE_TREASURY_AUDIT_TOPIC" : "CLADE_GENEALOGY_TOPIC");
   const independentlyIndexed = kind !== "settlement";
@@ -35,13 +35,14 @@ async function publish() {
   const ledger = openLedger(path, team, parseAccountList(process.env.CLADE_INDEPENDENT_ACCOUNTS));
   const queues = {
     birth: ledger.birthPublications,
+    bootstrap: ledger.bootstrapPublications,
     retirement: ledger.retirementPublications,
     settlement: ledger.settlementPublications,
     epoch: ledger.epochPublications,
     treasury: ledger.treasuryPublications,
     market: ledger.marketPublications,
   };
-  const events = { birth: "BIRTH", retirement: "DEATH", epoch: "EPOCH", treasury: "TREASURY_SWAP", market: "MARKET" } as const;
+  const events = { birth: "BIRTH", bootstrap: "BOOTSTRAP", retirement: "DEATH", epoch: "EPOCH", treasury: "TREASURY_SWAP", market: "MARKET" } as const;
   const queue = queues[kind];
   const client = Client.forTestnet().setOperator(account, key).setDefaultRegenerateTransactionId(false);
 

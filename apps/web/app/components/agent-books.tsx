@@ -85,6 +85,7 @@ export function AgentBooks({ transaction }: { transaction?: string }) {
   const publication = fleet?.epochPublication;
   const entries = ledger?.entries ?? [];
   const births = fleet?.births ?? [];
+  const bootstraps = fleet?.bootstraps ?? [];
   const retirements = fleet?.retirements ?? [];
   const epochs = fleet?.epochs ?? [];
   const totals = [
@@ -231,6 +232,24 @@ export function AgentBooks({ transaction }: { transaction?: string }) {
                       target="_blank" rel="noopener noreferrer">{birth.account}</a>
                   ) : "Pending Mirror Node"}</td>
                   <td>{birth.account ? <GenealogyMessage publication={birth.publication} /> : "After confirmation"}</td>
+                </tr>
+              ))}</tbody>
+            </table>
+          </div>
+        )}
+        {bootstraps.length > 0 && (
+          <div className="scroll">
+            <table>
+              <caption>Team-funded additions</caption>
+              <thead><tr><th scope="col">Agent</th><th scope="col">Team payer</th><th scope="col">Seed</th><th scope="col">Account creation</th><th scope="col">HCS</th></tr></thead>
+              <tbody>{bootstraps.map((item) => (
+                <tr key={item.account}>
+                  <td>{item.label}</td>
+                  <td>{item.payer}</td>
+                  <td>{hbar(item.seedTinybar)}</td>
+                  <td><a href={`https://hashscan.io/testnet/transaction/${encodeURIComponent(item.consensusTimestamp)}`}
+                    target="_blank" rel="noopener noreferrer">{item.account}</a></td>
+                  <td><GenealogyMessage publication={item.publication} /></td>
                 </tr>
               ))}</tbody>
             </table>
