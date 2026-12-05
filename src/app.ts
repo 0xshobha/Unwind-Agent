@@ -14,7 +14,7 @@ import { createInference, factsFromReport, parseFacts, parseSignal } from "./inf
 import { openLedger, parseAccountList, summarizeLedgers, type LedgerEntries } from "./ledger.ts";
 import { inferencePriceFloor } from "./selector.ts";
 import { getTokenReport, isEntityId, TokenReportError } from "./token-report.ts";
-import { unsignedWalletPayment } from "./wallet-payment.ts";
+import { unsignedWalletPayment, walletRelay } from "./wallet-payment.ts";
 
 export async function createCladeService(env: NodeJS.ProcessEnv, dependencies: {
   facilitator?: FacilitatorClient;
@@ -306,6 +306,14 @@ export async function createCladeService(env: NodeJS.ProcessEnv, dependencies: {
   if (payTo) {
     const facilitator = dependencies.facilitator ?? new HTTPFacilitatorClient({ url: "https://api.testnet.blocky402.com" });
     const server = new x402ResourceServer(facilitator).register("hedera:testnet", new ExactHederaScheme());
+    if (walletProject) server.onBeforeSettle(async ({ paymentPayload, requirements }) => {
+      if (requirements.network !== "hedera:testnet" || requirements.asset !== "0.0.0") return;
+      const item = walletRelay(paymentPayload.payload.transaction, requirements.payTo, requirements.amount, requirements.extra?.feePayer);
+      if (!item) return;
+      try { ledger.noteWalletRelay(item); } catch {
+        return { abort: true, reason: "clade_receipt_unavailable", message: "Could not safely track this payment. Try again later." };
+      }
+    });
     server.onAfterSettle(async ({ result, requirements }) => {
       if (!result.success || result.network !== "hedera:testnet" || requirements.asset !== "0.0.0") return;
       if (!result.payer) {

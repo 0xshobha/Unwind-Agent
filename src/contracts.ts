@@ -18,6 +18,8 @@ export type Settlement = {
   kind: "revenue" | "cost";
 };
 
+export type WalletRelay = Settlement & { validStart: number; validThrough: number };
+
 export type LedgerEntry = Settlement & {
   classification: "team" | "independent" | "unclassified";
   consensusTimestamp: string | null;

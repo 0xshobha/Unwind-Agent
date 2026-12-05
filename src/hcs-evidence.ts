@@ -1,5 +1,4 @@
-import { consensusTimestampPattern, testnetMirror } from "./hedera-mirror.ts";
-const indexingGraceSeconds = 120;
+import { consensusTimestampPattern, mirrorIndexingGraceSeconds, testnetMirror } from "./hedera-mirror.ts";
 
 async function read(path: string, get: typeof fetch) {
   return get(`${testnetMirror}/${path}`, { signal: AbortSignal.timeout(5000), redirect: "error" });
@@ -35,6 +34,6 @@ export function expiredPublicationWatermark(validStartSeconds: number, validDura
       !Number.isInteger(validDurationSeconds) || validDurationSeconds < 1 || validDurationSeconds > 180) {
     throw new Error("Invalid HCS transaction lifetime");
   }
-  const watermark = validStartSeconds + validDurationSeconds + indexingGraceSeconds + 1;
+  const watermark = validStartSeconds + validDurationSeconds + mirrorIndexingGraceSeconds + 1;
   return Math.floor(now / 1000) >= watermark ? watermark : undefined;
 }

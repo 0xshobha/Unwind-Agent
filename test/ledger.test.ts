@@ -162,3 +162,34 @@ test("a treasury abstention keeps its advice receipts on disk and waits for Mirr
     ledger.close();
   }
 });
+
+test("an unconfirmed wallet relay holds the accounting window until an indexed expiry", async () => {
+  const directory = mkdtempSync(join(tmpdir(), "clade-wallet-relay-"));
+  const path = join(directory, "ledger.sqlite");
+  const open = () => openLedger(path, new Set(), new Set([receipt.from]));
+  let ledger = open();
+  const start = Math.floor(Date.now() / 1000) - 600;
+  const transaction = `0.0.3-${start}-908000387`;
+  const candidate = { ...receipt, transaction, validStart: start, validThrough: start + 120 };
+  const accounts = new Set([receipt.to]);
+  let indexTip = start - 1;
+  const mirrorFetch: typeof fetch = async (url) => String(url).includes("limit=1")
+    ? Response.json({ transactions: [{ consensus_timestamp: `${indexTip}.000000000` }] })
+    : new Response(null, { status: 404 });
+  try {
+    ledger.noteWalletRelay(candidate);
+    ledger.noteWalletRelay(candidate);
+    assert.throws(() => ledger.noteWalletRelay({ ...candidate, amountTinybar: "1" }), /Conflicting wallet relay/);
+    ledger.close();
+    ledger = open();
+    assert.equal(ledger.snapshot().entries.length, 0);
+    assert.equal(ledger.settlement(transaction)?.consensusTimestamp, null);
+    assert.deepEqual(await ledger.reconcileEpoch(start, start + 60, accounts, mirrorFetch), [transaction]);
+    indexTip = start + 300;
+    assert.deepEqual(await ledger.reconcileEpoch(start, start + 60, accounts, mirrorFetch), []);
+    assert.equal(ledger.settlement(transaction), null);
+  } finally {
+    ledger.close();
+    rmSync(directory, { recursive: true, force: true });
+  }
+});

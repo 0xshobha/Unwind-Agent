@@ -9,7 +9,7 @@ import type { FacilitatorClient } from "@x402/core/server";
 import { createCladeService } from "../src/app.ts";
 import { normalizeWalletTransaction, paymentSignature, testnetHbarQuote, testnetWalletAccount, verifyPreparedPayment } from "../apps/web/app/components/wallet-payment.ts";
 
-test("a successful x402 report records one pending receipt and recognizes revenue only after mirror confirmation", async () => {
+test("x402 reports recognize each settlement once, including an interrupted facilitator response", async () => {
   const from = "0.0.10";
   const to = "0.0.11";
   const payer = "0.0.3";
@@ -18,6 +18,9 @@ test("a successful x402 report records one pending receipt and recognizes revenu
   const buyerKey = PrivateKey.generateECDSA();
   let settled = 0;
   let mirrorHasTransfer = false;
+  let loseReceipt = false;
+  let recoveringId: string | undefined;
+  let recoveringTimestamp: string | undefined;
   const facilitator: FacilitatorClient = {
     async getSupported() {
       return { kinds: [{ x402Version: 2, scheme: "exact", network: "hedera:testnet", extra: { feePayer: payer } }], extensions: [], signers: {} };
@@ -37,6 +40,7 @@ test("a successful x402 report records one pending receipt and recognizes revenu
     },
     async settle() {
       settled++;
+      if (loseReceipt) throw new Error("The facilitator response was interrupted");
       return { success: true, transaction, network: "hedera:testnet", payer: from };
     },
   };
@@ -54,9 +58,12 @@ test("a successful x402 report records one pending receipt and recognizes revenu
         admin_key: null, pause_key: null, freeze_key: null, kyc_key: null, wipe_key: null,
         supply_key: null, fee_schedule_key: null,
       });
-      if (String(url).endsWith(`/transactions/${transaction}`) && mirrorHasTransfer) {
+      const known = String(url).endsWith(`/transactions/${transaction}`) && mirrorHasTransfer;
+      const recovered = recoveringTimestamp && String(url).endsWith(`/transactions/${recoveringId}`);
+      if (known || recovered) {
         return Response.json({ transactions: [{
-          transaction_id: transaction, consensus_timestamp: "1796458572.065428595", name: "CRYPTOTRANSFER",
+          transaction_id: known ? transaction : recoveringId, consensus_timestamp: known ? "1796458572.065428595" : recoveringTimestamp,
+          name: "CRYPTOTRANSFER",
           result: "SUCCESS", scheduled: false, nonce: 0, token_transfers: [], nft_transfers: [],
           transfers: [{ account: from, amount: -amount, is_approval: false }, { account: to, amount, is_approval: false }],
         }] });
@@ -155,6 +162,34 @@ test("a successful x402 report records one pending receipt and recognizes revenu
     assert.match(csv.headers.get("content-disposition")!, /attachment; filename="?clade-ledger\.csv"?$/);
     assert.equal((await csv.text()).split("\r\n")[1],
       `${transaction},revenue,${amount},independent,${verified.entries[0].consensusTimestamp},`);
+
+    const newBody = (await (await prepare(payer)).json()).body as string;
+    recoveringId = await verifyPreparedPayment(newBody, from, offer);
+    const retryUnsigned = Transaction.fromBytes(proto.TransactionList.encode({ transactionList: [{
+      signedTransactionBytes: proto.SignedTransaction.encode({ bodyBytes: Buffer.from(newBody, "base64") }).finish(),
+    }] }).finish());
+    const retrySigned = await retryUnsigned.sign(buyerKey);
+    const [retryNode] = proto.TransactionList.decode(retrySigned.toBytes()).transactionList;
+    const retryMap = proto.SignedTransaction.decode(retryNode!.signedTransactionBytes!).sigMap;
+    const retrySignature = await paymentSignature(challenge, offer, newBody,
+      Buffer.from(proto.SignatureMap.encode(retryMap!).finish()).toString("base64"));
+    loseReceipt = true;
+    const interrupted = await fetch(endpoint, { headers: { Accept: "application/json", "Payment-Signature": retrySignature } });
+    loseReceipt = false;
+    assert.equal(interrupted.ok, false);
+    assert.equal(settled, 2);
+    const recoveryUrl = `${base}/api/ledger/settlements/${encodeURIComponent(recoveringId)}`;
+    assert.deepEqual(await (await fetch(recoveryUrl)).json(), { transaction: recoveringId, consensusTimestamp: null });
+    assert.equal((await ledger()).entries.length, 1);
+    recoveringTimestamp = `${Math.floor(Date.now() / 1000)}.123456789`;
+    await service.reconcile();
+    await service.reconcile();
+    assert.deepEqual(await (await fetch(recoveryUrl)).json(), { transaction: recoveringId, consensusTimestamp: recoveringTimestamp });
+    const recoveredLedger = await ledger();
+    assert.equal(recoveredLedger.entries.length, 2);
+    assert.equal(recoveredLedger.externalRevenueTinybar, String(amount * 2));
+    assert.equal(recoveredLedger.externalPayerCount, 1);
+    assert.equal(settled, 2);
   } finally {
     await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
     service.close();

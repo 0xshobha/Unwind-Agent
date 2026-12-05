@@ -1,9 +1,10 @@
-import type { EpochDecision, FleetBirth, FleetRetirement, LedgerEntry, LedgerSnapshot, Settlement, TreasurySettlement, TreasurySwapFailure } from "./contracts.ts";
+import type { EpochDecision, FleetBirth, FleetRetirement, LedgerEntry, LedgerSnapshot, Settlement, TreasurySettlement, TreasurySwapFailure, WalletRelay } from "./contracts.ts";
 import { createHash } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync, type StatementSync } from "node:sqlite";
 import type { Forecast } from "./forecast.ts";
+import { mirrorIndexingGraceSeconds, mirrorReachedWatermark, testnetMirror } from "./hedera-mirror.ts";
 import { isEntityId } from "./token-report.ts";
 
 const timestampPattern = /^\d{1,12}\.\d{9}$/;
@@ -122,6 +123,15 @@ export function openLedger(path: string, team: ReadonlySet<string>, independent:
       signed_transaction BLOB NOT NULL,
       sequence TEXT,
       PRIMARY KEY (topic, settlement)
+    ) STRICT;
+    CREATE TABLE IF NOT EXISTS wallet_relays (
+      tx TEXT PRIMARY KEY,
+      sender TEXT NOT NULL,
+      recipient TEXT NOT NULL,
+      tinybar TEXT NOT NULL,
+      valid_start INTEGER NOT NULL,
+      valid_through INTEGER NOT NULL,
+      attempted_at INTEGER NOT NULL DEFAULT 0
     ) STRICT;
     CREATE TABLE IF NOT EXISTS selector_epochs (
       epoch INTEGER PRIMARY KEY,
@@ -264,6 +274,15 @@ export function openLedger(path: string, team: ReadonlySet<string>, independent:
     WHERE s.consensus_timestamp IS NOT NULL
   `);
   const pendingReport = db.prepare("SELECT * FROM settlements WHERE consensus_timestamp IS NULL ORDER BY tx LIMIT 100");
+  const noteRelay = db.prepare(`INSERT INTO wallet_relays (tx, sender, recipient, tinybar, valid_start, valid_through)
+    VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(tx) DO NOTHING`);
+  const relayColumns = "*, 'revenue' AS kind, NULL AS consensus_timestamp";
+  const getRelay = db.prepare(`SELECT ${relayColumns} FROM wallet_relays WHERE tx = ?`);
+  const pendingRelays = db.prepare(`SELECT ${relayColumns} FROM wallet_relays ORDER BY attempted_at LIMIT 10`);
+  const windowRelays = db.prepare(`SELECT ${relayColumns} FROM wallet_relays
+    WHERE valid_start < ? AND valid_through >= ? ORDER BY attempted_at`);
+  const checkRelay = db.prepare("UPDATE wallet_relays SET attempted_at = ? WHERE tx = ?");
+  const clearRelay = db.prepare("DELETE FROM wallet_relays WHERE tx = ?");
 
   const reserve = db.prepare(`
     INSERT INTO daily_budget (bucket, day, used) VALUES (?, ?, ?)
@@ -456,10 +475,74 @@ export function openLedger(path: string, team: ReadonlySet<string>, independent:
     VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`);
   const finishEnsPrice = db.prepare("UPDATE ens_price_attempts SET outcome = ?, signed = '' WHERE hash = ? AND outcome IS NULL");
   function settlement(transaction: string) {
-    const row = getOne.get(normalizeTransactionId(transaction));
+    const tx = normalizeTransactionId(transaction);
+    const row = getOne.get(tx) ?? getRelay.get(tx);
     return row ? entry(row) : null;
   }
+
+  function recordSettlement(settlement: Settlement) {
+    const tx = normalizeTransactionId(settlement.transaction);
+    const { from, to, amountTinybar, kind } = settlement;
+    if (!isEntityId(from) || !isEntityId(to) || from === to || !/^[1-9]\d{0,17}$/.test(amountTinybar)) {
+      throw new Error("Invalid settlement parties or amount");
+    }
+    if (add.run(tx, from, to, amountTinybar, kind).changes) return;
+    const existing = getOne.get(tx);
+    if (existing?.sender !== from || existing.recipient !== to || existing.tinybar !== amountTinybar || existing.kind !== kind) {
+      throw new Error("Conflicting settlement receipt for an existing transaction");
+    }
+  }
+
+  async function reconcileRelays(rows: Record<string, unknown>[], get: typeof fetch) {
+    for (const row of rows) {
+      const receipt = entry(row);
+      const tx = receipt.transaction;
+      if (getOne.get(tx)) {
+        clearRelay.run(tx);
+        continue;
+      }
+      checkRelay.run(Date.now(), tx);
+      const url = `${testnetMirror}/transactions/${tx}`;
+      async function observe() {
+        const response = await get(url, { signal: AbortSignal.timeout(5000), redirect: "error" }).catch(() => undefined);
+        if (response?.status === 404) return { indexed: true };
+        if (!response?.ok) return { indexed: false };
+        const body: unknown = await response.json().catch(() => null);
+        if (!record(body) || !Array.isArray(body.transactions)) return { indexed: false };
+        const timestamp = verifyTransfer(body, receipt);
+        const second = timestamp ? Number(timestamp.split(".")[0]) : NaN;
+        return { indexed: true, timestamp: second >= Number(row.valid_start) && second <= Number(row.valid_through)
+          ? timestamp : undefined };
+      }
+      let observation = await observe();
+      let expired = false;
+      const watermark = Number(row.valid_through) + mirrorIndexingGraceSeconds + 1;
+      if (observation.indexed && !observation.timestamp && Math.floor(Date.now() / 1000) >= watermark &&
+          await mirrorReachedWatermark(watermark, get).catch(() => false)) {
+        observation = await observe();
+        expired = observation.indexed && !observation.timestamp;
+      }
+      const timestamp = observation.timestamp;
+      if (timestamp) {
+        atomic(() => {
+          recordSettlement(receipt);
+          mark.run(timestamp, tx);
+          clearRelay.run(tx);
+        });
+      } else if (expired) clearRelay.run(tx);
+    }
+  }
   return {
+    noteWalletRelay(item: WalletRelay) {
+      const tx = normalizeTransactionId(item.transaction);
+      if (getOne.get(tx)) return;
+      if (noteRelay.run(tx, item.from, item.to, item.amountTinybar, item.validStart, item.validThrough).changes) return;
+      const existing = getRelay.get(tx);
+      if (!existing || existing.sender !== item.from || existing.recipient !== item.to || existing.tinybar !== item.amountTinybar ||
+          existing.valid_start !== item.validStart || existing.valid_through !== item.validThrough) {
+        throw new Error("Conflicting wallet relay details for an existing transaction");
+      }
+    },
     pendingEnsPrices() {
       return ensPrices.all().map((row) => ({
         label: row.label as string, epoch: row.epoch as number, hash: row.hash as `0x${string}`,
@@ -537,8 +620,12 @@ export function openLedger(path: string, team: ReadonlySet<string>, independent:
     async reconcileEpoch(from: number, until: number, accounts: ReadonlySet<string>, get = fetch) {
       const relevant = () => pendingInWindow.all(from - maxHederaValidDurationSeconds, until).map(entry).filter((receipt) =>
         receipt.kind === "cost" ? accounts.has(receipt.from) : receipt.classification === "independent" && accounts.has(receipt.to));
+      const relevantRelays = () => windowRelays.all(until, from).filter((row) =>
+        typeof row.recipient === "string" && accounts.has(row.recipient) && typeof row.sender === "string" &&
+        classify(row.sender, row.recipient, "revenue") === "independent");
       await reconcileReceipts(relevant().slice(0, 10), get);
-      return relevant().map(({ transaction }) => transaction);
+      await reconcileRelays(relevantRelays().slice(0, 10), get);
+      return [...relevant().map(({ transaction }) => transaction), ...relevantRelays().map((row) => row.tx as string)];
     },
     recordMarketEvent(id: string, observedAt: string, event: { event: "PRICE" | "DECISION" } & Record<string, unknown>,
       payments: ReadonlyArray<string> = []) {
@@ -631,20 +718,10 @@ export function openLedger(path: string, team: ReadonlySet<string>, independent:
       if (units <= 0n || units > limit || limit > 1_000_000_000_000_000_000n) return false;
       return reserve.run(bucket, now.toISOString().slice(0, 10), units, limit).changes === 1;
     },
-    record(settlement: Settlement) {
-      const tx = normalizeTransactionId(settlement.transaction);
-      const { from, to, amountTinybar, kind } = settlement;
-      if (!isEntityId(from) || !isEntityId(to) || from === to || !/^[1-9]\d{0,17}$/.test(amountTinybar)) {
-        throw new Error("Invalid settlement parties or amount");
-      }
-      if (add.run(tx, from, to, amountTinybar, kind).changes) return;
-      const existing = getOne.get(tx);
-      if (existing?.sender !== from || existing.recipient !== to || existing.tinybar !== amountTinybar || existing.kind !== kind) {
-        throw new Error("Conflicting settlement receipt for an existing transaction");
-      }
-    },
+    record: recordSettlement,
     async reconcile(get = fetch) {
       await reconcileReceipts(pending.all().map(entry), get);
+      await reconcileRelays(pendingRelays.all(), get);
     },
     reportEntries,
     snapshot(topic?: string) {

@@ -1,5 +1,6 @@
 export const testnetMirror = "https://testnet.mirrornode.hedera.com/api/v1";
 export const consensusTimestampPattern = /^\d{1,12}\.\d{9}$/;
+export const mirrorIndexingGraceSeconds = 120;
 
 export async function mirrorReachedWatermark(seconds: number, get = fetch) {
   const response = await get(`${testnetMirror}/transactions?limit=1&order=desc`, { signal: AbortSignal.timeout(5000), redirect: "error" });
