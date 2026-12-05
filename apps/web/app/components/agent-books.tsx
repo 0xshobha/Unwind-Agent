@@ -50,7 +50,7 @@ export function AgentBooks() {
           <article key={label}><h2>{label}</h2><strong>{value === undefined ? "—" : hbar(value)}</strong></article>
         ))}
       </section>
-      <section className="panel" aria-labelledby="settlements-title" aria-busy={loading}>
+      <section id="settlements" className="panel" aria-labelledby="settlements-title" aria-busy={loading}>
         <div className="section-heading">
           <h2 id="settlements-title">Settlements</h2>
           <button type="button" disabled={loading} onClick={() => {
@@ -83,7 +83,7 @@ export function AgentBooks() {
           </div>
         )}
       </section>
-      <section className="panel" aria-labelledby="fleet-title" aria-busy={loading}>
+      <section id="fleet" className="panel" aria-labelledby="fleet-title" aria-busy={loading}>
         <div className="section-heading">
           <h2 id="fleet-title">Fleet decisions</h2>
           {decision && <span className="network">Epoch {decision.epoch}</span>}

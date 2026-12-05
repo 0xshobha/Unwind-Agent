@@ -18,7 +18,7 @@ curl -fsS http://127.0.0.1:4021/health
 curl -fsS http://127.0.0.1:4021/a/quant/tokens/0.0.1183558
 ```
 
-Open the dashboard at http://127.0.0.1:4021. For development with hot reload, run `pnpm dev` for the API and `pnpm dev:web` for the Next.js dashboard in separate terminals. The server binds to loopback by default. Set `CLADE_PAY_TO` to your own Hedera testnet recipient account ID at startup to enable the x402 gate. The default quote is 0.05 HBAR (5,000,000 tinybars). Override it with `CLADE_PRICE_TINYBAR`. An unsigned request in paid mode returns HTTP 402 with a `PAYMENT-REQUIRED` header. A signed report purchase was verified end to end on December 5, 2026. The server uses the Blocky402 testnet facilitator and requires no private key to issue quotes.
+Open the Clade homepage at http://127.0.0.1:4021 or go directly to the agent dashboard at http://127.0.0.1:4021/dashboard/. For development with hot reload, run `pnpm dev` for the API and `pnpm dev:web` for the Next.js dashboard in separate terminals. The server binds to loopback by default. Set `CLADE_PAY_TO` to your own Hedera testnet recipient account ID at startup to enable the x402 gate. The default quote is 0.05 HBAR (5,000,000 tinybars). Override it with `CLADE_PRICE_TINYBAR`. An unsigned request in paid mode returns HTTP 402 with a `PAYMENT-REQUIRED` header. A signed report purchase was verified end to end on December 5, 2026. The server uses the Blocky402 testnet facilitator and requires no private key to issue quotes.
 
 For a signed testnet purchase, start the server with your recipient ID in `CLADE_PAY_TO`, then set `BUYER_ACCOUNT_ID`, `BUYER_PRIVATE_KEY` (ECDSA), `BUYER_EXPECTED_RECIPIENT`, and `BUYER_MAX_PRICE_TINYBAR` in the separate buyer process. Run:
 

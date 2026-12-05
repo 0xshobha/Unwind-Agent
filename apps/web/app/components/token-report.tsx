@@ -39,7 +39,7 @@ export function TokenReport() {
   const findings = report ? [...report.restrictions, ...report.controls.map(({ capability }) => capability)] : [];
   const pending = state.status === "pending";
   return (
-    <section className="panel" aria-labelledby="report-title" aria-busy={pending}>
+    <section id="token-report" className="panel report-panel" aria-labelledby="report-title" aria-busy={pending}>
       <h2 id="report-title">Token-control report</h2>
       <form onSubmit={submit}>
         <label htmlFor="token">Hedera testnet token ID</label>

@@ -92,7 +92,7 @@ export async function createCladeService(env: NodeJS.ProcessEnv, dependencies: {
 
   const web = new URL("../apps/web/out/", import.meta.url);
   const scriptHashes = new Set<string>();
-  for (const page of ["index.html", "404.html"]) {
+  for (const page of ["index.html", "dashboard/index.html", "404.html"]) {
     const file = new URL(page, web);
     if (!existsSync(file)) continue;
     for (const [, script = ""] of readFileSync(file, "utf8").matchAll(/<script(?:\s[^>]*)?>([\s\S]*?)<\/script>/gi)) {
