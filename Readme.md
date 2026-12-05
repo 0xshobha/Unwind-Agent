@@ -2,7 +2,7 @@
 
 ## Local build
 
-The current implementation serves Hedera testnet token-control reports using live Mirror Node data. Reports identify token controls such as pause, freeze, and supply keys and include the source URL. The architecture below describes the broader Clade proposal. Its account fleet, HCS publication, selector, treasury, ENS, and governance are still planned.
+The current implementation serves Hedera testnet token-control reports using live Mirror Node data. Reports identify token controls such as pause, freeze, and supply keys and include the source URL. The architecture below describes the broader Clade proposal. Its account fleet, selector, treasury, ENS, and governance are still planned.
 
 Requires Node 22 and pnpm 10.34.5.
 
@@ -31,6 +31,10 @@ The buyer pins the recipient, network, asset, and maximum spend before signing. 
 ### Settlement ledger
 
 Open `GET /api/ledger` for the SQLite-backed settlement ledger. `CLADE_LEDGER_PATH` defaults to `data/ledger.sqlite`. Each successful x402 receipt starts pending and is verified through Hedera Mirror Node before it contributes to totals. Use comma-separated `CLADE_TEAM_ACCOUNTS` and `CLADE_INDEPENDENT_ACCOUNTS` for reviewed ownership classification. Entries from unclassified wallets are visible in the ledger. Only confirmed and independently attributed payments count toward external revenue.
+
+### Publish a verified settlement to HCS
+
+Set `CLADE_HCS_TOPIC`, `CLADE_HCS_OPERATOR`, `CLADE_HCS_OPERATOR_KEY`, and `CLADE_HCS_MAX_FEE_TINYBAR`. Use an ECDSA key with the fee payer and optionally set `CLADE_HCS_SUBMIT_KEY` if the topic has a distinct ECDSA submit key. Run `pnpm publish:hcs` with the same ledger path and account classification settings as the service. It publishes one verified entry, prints the topic, sequence and transaction references, and preserves the signed transaction across retries. If an uncertain transaction expires, inspect its saved ID on Mirror Node before attempting recovery.
 
 ### Quant and Forge
 

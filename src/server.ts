@@ -5,7 +5,7 @@ import { ExactHederaScheme } from "@x402/hedera/exact/server";
 import express, { type ErrorRequestHandler } from "express";
 import { createPaidFetch } from "./buyer.ts";
 import { createInference, parseFacts, parseSignal } from "./inference.ts";
-import { openLedger } from "./ledger.ts";
+import { openLedger, parseAccountList } from "./ledger.ts";
 import { getTokenReport, isEntityId, TokenReportError } from "./token-report.ts";
 
 const port = Number(process.env.PORT ?? "4021");
@@ -34,12 +34,6 @@ if (payTo !== undefined && (!isEntityId(payTo) || payTo === "0.0.0")) {
 }
 if (!/^[1-9]\d{0,17}$/.test(priceTinybar)) throw new Error("CLADE_PRICE_TINYBAR must be a positive tinybar amount");
 
-function accounts(value: string | undefined) {
-  const ids = (value ?? "").split(",").map((id) => id.trim()).filter(Boolean);
-  if (ids.some((id) => !isEntityId(id) || id === "0.0.0")) throw new Error("Invalid ledger account list");
-  return new Set(ids);
-}
-
 const provider = process.env.CLADE_LLM_ENDPOINT ? {
   infer: createInference(new URL(process.env.CLADE_LLM_ENDPOINT), required("CLADE_LLM_API_KEY"), required("CLADE_LLM_MODEL")),
   dailyLimit: boundedInteger("CLADE_LLM_DAILY_CALL_LIMIT"),
@@ -61,9 +55,9 @@ const forge = process.env.CLADE_FORGE_URL ? (() => {
 
 if (provider && !payTo) throw new Error("CLADE_PAY_TO is required for the Forge endpoint");
 
-const team = accounts(process.env.CLADE_TEAM_ACCOUNTS);
+const team = parseAccountList(process.env.CLADE_TEAM_ACCOUNTS);
 if (payTo) team.add(payTo);
-const ledger = openLedger(process.env.CLADE_LEDGER_PATH ?? "data/ledger.sqlite", team, accounts(process.env.CLADE_INDEPENDENT_ACCOUNTS));
+const ledger = openLedger(process.env.CLADE_LEDGER_PATH ?? "data/ledger.sqlite", team, parseAccountList(process.env.CLADE_INDEPENDENT_ACCOUNTS));
 let reconciling = false;
 async function reconcile() {
   if (reconciling) return;

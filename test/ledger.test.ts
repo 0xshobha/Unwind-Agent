@@ -63,3 +63,23 @@ test("pending receipts persist, reconcile idempotently and count only identified
     rmSync(directory, { recursive: true, force: true });
   }
 });
+
+test("HCS outbox only queues verified receipts and keeps the original transaction on retry", async () => {
+  const ledger = openLedger(":memory:", new Set(), new Set());
+  const topic = "0.0.880";
+  const hcsTx = "0.0.11@1796458581.908000387";
+  try {
+    ledger.record(receipt);
+    assert.equal(ledger.nextPublication(topic), undefined);
+    assert.equal(ledger.preparePublication(topic, receipt.transaction, hcsTx, Uint8Array.of(1)), false);
+    await ledger.reconcile(async () => Response.json({ transactions: [mirror] }));
+    assert.equal(ledger.nextPublication(topic)?.transaction, null);
+    assert.equal(ledger.preparePublication(topic, receipt.transaction, hcsTx, Uint8Array.of(1)), true);
+    assert.equal(ledger.preparePublication(topic, receipt.transaction, "0.0.11@1796458582.908000387", Uint8Array.of(2)), false);
+    assert.deepEqual(ledger.nextPublication(topic)?.signed, Uint8Array.of(1));
+    assert.equal(ledger.completePublication(topic, receipt.transaction, hcsTx, "3"), true);
+    assert.equal(ledger.nextPublication(topic), undefined);
+  } finally {
+    ledger.close();
+  }
+});

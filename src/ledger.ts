@@ -55,6 +55,12 @@ export function verifyTransfer(body: unknown, receipt: Settlement): string | und
   }
 }
 
+export function parseAccountList(value: string | undefined) {
+  const ids = (value ?? "").split(",").map((id) => id.trim()).filter(Boolean);
+  if (ids.some((id) => !isEntityId(id) || id === "0.0.0")) throw new Error("Invalid ledger account list");
+  return new Set(ids);
+}
+
 export function openLedger(path: string, team: ReadonlySet<string>, independent: ReadonlySet<string>) {
   if (path !== ":memory:") mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
   const db = new DatabaseSync(path);
@@ -69,6 +75,14 @@ export function openLedger(path: string, team: ReadonlySet<string>, independent:
       kind TEXT NOT NULL CHECK (kind IN ('revenue', 'cost')),
       consensus_timestamp TEXT,
       attempted_at INTEGER NOT NULL DEFAULT 0
+    ) STRICT;
+    CREATE TABLE IF NOT EXISTS publications (
+      topic TEXT NOT NULL,
+      settlement TEXT NOT NULL REFERENCES settlements(tx),
+      tx TEXT NOT NULL,
+      signed_transaction BLOB NOT NULL,
+      sequence TEXT,
+      PRIMARY KEY (topic, settlement)
     ) STRICT;
     CREATE TABLE IF NOT EXISTS daily_budget (
       bucket TEXT NOT NULL,
@@ -90,6 +104,23 @@ export function openLedger(path: string, team: ReadonlySet<string>, independent:
     INSERT INTO daily_budget (bucket, day, used) VALUES (?, ?, ?)
     ON CONFLICT(bucket, day) DO UPDATE SET used = used + excluded.used
     WHERE used <= ? - excluded.used
+  `);
+
+  const nextPublication = db.prepare(`
+    SELECT s.*, p.tx AS publication_tx, p.signed_transaction
+    FROM settlements AS s
+    LEFT JOIN publications AS p ON p.settlement = s.tx AND p.topic = ?
+    WHERE s.consensus_timestamp IS NOT NULL AND p.sequence IS NULL
+    ORDER BY p.tx IS NULL, s.consensus_timestamp, s.tx
+    LIMIT 1
+  `);
+  const preparePublication = db.prepare(`
+    INSERT INTO publications (topic, settlement, tx, signed_transaction)
+    SELECT ?, tx, ?, ? FROM settlements WHERE tx = ? AND consensus_timestamp IS NOT NULL
+    ON CONFLICT(topic, settlement) DO NOTHING
+  `);
+  const completePublication = db.prepare(`
+    UPDATE publications SET sequence = ? WHERE topic = ? AND settlement = ? AND tx = ? AND sequence IS NULL
   `);
 
   function classify(from: string, to: string, kind: Settlement["kind"]): LedgerEntry["classification"] {
@@ -154,6 +185,22 @@ export function openLedger(path: string, team: ReadonlySet<string>, independent:
         unclassifiedCostTinybar: String(unclassifiedCost),
         entries: all.all().map(entry),
       };
+    },
+    nextPublication(topic: string) {
+      const row = nextPublication.get(topic);
+      if (!row) return;
+      return {
+        settlement: entry(row),
+        transaction: row.publication_tx as string | null,
+        signed: row.signed_transaction as Uint8Array | null,
+      };
+    },
+    preparePublication(topic: string, settlementId: string, transaction: string, signed: Uint8Array) {
+      return preparePublication.run(topic, normalizeTransactionId(transaction), signed, settlementId).changes === 1;
+    },
+    completePublication(topic: string, settlementId: string, transaction: string, sequence: string) {
+      if (!/^[1-9]\d*$/.test(sequence)) throw new Error("Invalid HCS sequence");
+      return completePublication.run(sequence, topic, settlementId, normalizeTransactionId(transaction)).changes === 1;
     },
     close() {
       db.close();
