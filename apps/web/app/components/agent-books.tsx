@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import type { ControlStatus } from "../../../../src/control-topic";
 import type { FleetSnapshot, LedgerSnapshot } from "../../../../src/contracts";
 import { hbar, request } from "./api";
 
@@ -9,10 +10,12 @@ type Result = {
   fleet: FleetSnapshot | null;
 };
 
-export function AgentBooks() {
+export function AgentBooks({ transaction }: { transaction?: string }) {
   const [result, setResult] = useState<Result | null>(null);
   const [generation, setGeneration] = useState(0);
   const [loading, setLoading] = useState(true);
+  const [control, setControl] = useState<ControlStatus | null>(null);
+  const tracked = result?.ledger?.entries.find((entry) => entry.transaction === transaction);
 
   useEffect(() => {
     let cancelled = false;
@@ -30,6 +33,38 @@ export function AgentBooks() {
     return () => { cancelled = true; };
   }, [generation]);
 
+  useEffect(() => {
+    if (!transaction || tracked?.consensusTimestamp) return;
+    let cancelled = false;
+    let retry: ReturnType<typeof setTimeout> | undefined;
+    const stopAt = Date.now() + 45_000;
+    async function refreshReceipt() {
+      const ledger = await request<LedgerSnapshot>("/api/ledger").catch(() => undefined);
+      if (cancelled) return;
+      if (ledger) setResult((current) => ({ ledger, fleet: current?.fleet ?? null }));
+      const confirmed = ledger?.entries.some((entry) => entry.transaction === transaction && entry.consensusTimestamp);
+      if (!confirmed && Date.now() < stopAt) retry = setTimeout(refreshReceipt, 2500);
+    }
+    void refreshReceipt();
+    return () => {
+      cancelled = true;
+      clearTimeout(retry);
+    };
+  }, [transaction, tracked?.consensusTimestamp]);
+
+  useEffect(() => {
+    let cancelled = false;
+    let retry: ReturnType<typeof setTimeout>;
+    async function refreshControl() {
+      const status = await request<ControlStatus | null>("/api/control").catch(() => undefined);
+      if (cancelled) return;
+      if (status !== undefined) setControl(status);
+      retry = setTimeout(refreshControl, 5000);
+    }
+    void refreshControl();
+    return () => { cancelled = true; clearTimeout(retry); };
+  }, []);
+
   const ledger = result?.ledger;
   const fleet = result?.fleet;
   const decision = fleet?.decision;
@@ -37,6 +72,7 @@ export function AgentBooks() {
   const entries = ledger?.entries ?? [];
   const births = fleet?.births ?? [];
   const retirements = fleet?.retirements ?? [];
+  const epochs = fleet?.epochs ?? [];
   const totals = [
     ["External revenue", ledger?.externalRevenueTinybar],
     ["External input cost", ledger?.externalCostTinybar],
@@ -45,7 +81,11 @@ export function AgentBooks() {
 
   return (
     <>
+      {control?.paused && (
+        <p className="panel" role="status">{control.ready ? `Paused by control topic #${control.sequence}` : "Waiting for the control topic"}</p>
+      )}
       <section className="totals" aria-label="Verified operating metrics">
+        <article><h2>External buyers</h2><strong>{ledger?.externalPayerCount ?? "—"}</strong></article>
         {totals.map(([label, value]) => (
           <article key={label}><h2>{label}</h2><strong>{value === undefined ? "—" : hbar(value)}</strong></article>
         ))}
@@ -53,19 +93,23 @@ export function AgentBooks() {
       <section id="settlements" className="panel" aria-labelledby="settlements-title" aria-busy={loading}>
         <div className="section-heading">
           <h2 id="settlements-title">Settlements</h2>
-          <button type="button" disabled={loading} onClick={() => {
-            setLoading(true);
-            setGeneration((current) => current + 1);
-          }}>Refresh</button>
+          <div className="field">
+            {ledger && <a href="/api/ledger.csv" download>Download CSV</a>}
+            <button type="button" disabled={loading} onClick={() => {
+              setLoading(true);
+              setGeneration((current) => current + 1);
+            }}>Refresh</button>
+          </div>
         </div>
         <p role="status">
-          {loading ? "Loading settlements…" : !ledger ? "Could not load the ledger. Refresh to retry." :
+          {transaction ? tracked?.consensusTimestamp ? "Your payment is verified on Mirror Node." : "Your payment is awaiting Mirror Node verification." :
+            loading ? "Loading settlements…" : !ledger ? "Could not load the ledger. Refresh to retry." :
             entries.length ? "" : "There are no payment receipts yet."}
         </p>
         {entries.length > 0 && (
           <div className="scroll">
             <table>
-              <thead><tr><th scope="col">Transaction</th><th scope="col">Type</th><th scope="col">Amount</th><th scope="col">Counterparty</th><th scope="col">Status</th></tr></thead>
+              <thead><tr><th scope="col">Transaction</th><th scope="col">Type</th><th scope="col">Amount</th><th scope="col">Parties</th><th scope="col">Status</th></tr></thead>
               <tbody>{entries.map((entry) => (
                 <tr key={entry.transaction}>
                   <td>{entry.consensusTimestamp ? (
@@ -75,8 +119,11 @@ export function AgentBooks() {
                   ) : entry.transaction}</td>
                   <td>{entry.kind === "cost" ? "Input cost" : "Revenue"}</td>
                   <td>{hbar(entry.amountTinybar)}</td>
-                  <td>{entry.classification}</td>
-                  <td>{entry.consensusTimestamp ? "Verified" : "Pending Mirror Node"}</td>
+                  <td><div>{entry.from} → {entry.to}</div><small>{entry.classification}</small></td>
+                  <td>{entry.consensusTimestamp ? (
+                    <a href={`https://testnet.mirrornode.hedera.com/api/v1/transactions/${encodeURIComponent(entry.transaction)}`}
+                      target="_blank" rel="noopener noreferrer" aria-label={`Verified · Mirror Node for ${entry.transaction}`}>Verified</a>
+                  ) : "Pending Mirror Node"}</td>
                 </tr>
               ))}</tbody>
             </table>
@@ -99,7 +146,7 @@ export function AgentBooks() {
             </ul>
             <div className="scroll">
               <table>
-                <thead><tr><th scope="col">Agent</th><th scope="col">Decision</th><th scope="col">Next quote</th><th scope="col">External revenue</th><th scope="col">Input costs</th><th scope="col">Balance</th><th scope="col">Reason</th></tr></thead>
+                <thead><tr><th scope="col">Agent</th><th scope="col">Decision</th><th scope="col">Next quote</th><th scope="col">External revenue</th><th scope="col">Input costs</th><th scope="col">Balance</th><th scope="col">Forecast skill</th><th scope="col">Reason</th></tr></thead>
                 <tbody>{decision.accounts.map((agent) => (
                   <tr key={agent.account}>
                     <td>{agent.label}</td>
@@ -108,6 +155,7 @@ export function AgentBooks() {
                     <td>{hbar(agent.revenueTinybar)}</td>
                     <td>{hbar(agent.costTinybar)}</td>
                     <td>{hbar(agent.balanceTinybar)}</td>
+                    <td>{agent.skill == null ? "Ungraded" : `${(agent.skill * 100).toFixed(0)}% (${agent.gradedForecasts})`}</td>
                     <td>{agent.reason}</td>
                   </tr>
                 ))}</tbody>
@@ -117,6 +165,34 @@ export function AgentBooks() {
         ) : <p role="status">{loading ? "Loading fleet decisions…" : !fleet ? "Could not load fleet decisions. Refresh to retry." : "The selector has not recorded an epoch yet."}</p>}
         {decision?.childCandidate && !births.some((birth) => birth.epoch === decision.epoch) && (
           <p>Child proposed for parent {decision.childCandidate.parent} with a seed of {hbar(decision.childCandidate.seedTinybar)}.</p>
+        )}
+      </section>
+      <section id="genealogy" className="panel" aria-labelledby="genealogy-title" aria-busy={loading}>
+        <h2 id="genealogy-title">Fleet genealogy</h2>
+        {loading ? <p role="status">Loading fleet history…</p> : !fleet ? (
+          <p role="status">Could not load fleet history. Refresh to retry.</p>
+        ) : <>
+          {!epochs.length && <p>No epochs recorded yet.</p>}
+          {!births.length && <p>No parent-funded births recorded yet.</p>}
+          {!retirements.length && <p>No retirements recorded yet.</p>}
+        </>}
+        {epochs.length > 0 && (
+          <div className="scroll">
+            <table>
+              <caption>Recent epochs</caption>
+              <thead><tr><th scope="col">Epoch</th><th scope="col">Actions</th><th scope="col">HCS</th></tr></thead>
+              <tbody>{epochs.map(({ decision: epoch, publication: receipt }) => (
+                <tr key={epoch.epoch}>
+                  <td><a href={`/api/fleet/epochs/${epoch.epoch}`}>{epoch.epoch}</a></td>
+                  <td>{epoch.accounts.map((agent) => `${agent.label} · ${agent.action === "pause" ? "Pause" : "Continue"}`).join(", ")}</td>
+                  <td>{receipt ? (
+                    <a href={`https://testnet.mirrornode.hedera.com/api/v1/topics/${encodeURIComponent(receipt.topic)}/messages/${encodeURIComponent(receipt.sequence)}`}
+                      target="_blank" rel="noopener noreferrer">Message #{receipt.sequence}</a>
+                  ) : "Awaiting publication"}</td>
+                </tr>
+              ))}</tbody>
+            </table>
+          </div>
         )}
         {births.length > 0 && (
           <div className="scroll">

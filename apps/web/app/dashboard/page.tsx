@@ -1,6 +1,5 @@
 import type { Metadata } from "next";
-import { AgentBooks } from "../components/agent-books";
-import { TokenReport } from "../components/token-report";
+import { DashboardWorkspace } from "../components/dashboard-workspace";
 
 export const metadata: Metadata = {
   title: "Dashboard · Clade",
@@ -22,8 +21,7 @@ export default function Dashboard() {
         <a href="#fleet">Fleet decisions</a>
         <a href="#token-report">Token report</a>
       </nav>
-      <AgentBooks />
-      <TokenReport />
+      <DashboardWorkspace />
     </main>
   );
 }

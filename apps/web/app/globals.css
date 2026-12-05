@@ -79,7 +79,7 @@ button:disabled { opacity: .65; cursor: wait; }
 .network { display: inline-flex; align-items: center; gap: .4rem; color: var(--green); background: var(--tint); border: 1px solid var(--line); border-radius: 99px; padding: .2rem .7rem; font-size: .8rem; white-space: nowrap; }
 .dashboard-intro > .network::before { content: ""; width: .42rem; aspect-ratio: 1; border-radius: 50%; background: var(--green); }
 .dashboard-nav { display: flex; flex-wrap: wrap; gap: .5rem 1.25rem; margin-block: 1.3rem 1.1rem; font-size: .88rem; font-weight: 640; }
-.totals { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .75rem; }
+.totals { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: .75rem; }
 .totals article, .panel { border: 1px solid var(--line); border-radius: .85rem; padding: clamp(1rem, 2.5vw, 1.55rem); }
 .totals article { background: var(--tint); }
 .totals h2 { color: var(--muted); font-size: .85rem; margin-bottom: .4rem; font-weight: 560; }
@@ -89,7 +89,7 @@ button:disabled { opacity: .65; cursor: wait; }
 .panel h3 { margin-top: 1.15rem; }
 .panel > p { margin-top: .5rem; }
 .section-heading, .field { display: flex; align-items: center; gap: .65rem; }
-.section-heading { justify-content: space-between; }
+.section-heading { justify-content: space-between; flex-wrap: wrap; }
 .section-heading button { background: transparent; color: var(--green); border-color: var(--line); font-size: .87rem; }
 .section-heading button:hover { background: var(--tint); }
 .evidence { display: flex; flex-wrap: wrap; gap: .25rem 1rem; margin: .55rem 0 0; padding: 0; list-style: none; color: var(--muted); font-size: .9rem; }
@@ -130,3 +130,6 @@ caption { text-align: left; font-weight: 650; }
 @media (prefers-reduced-motion: reduce) {
   html { scroll-behavior: auto; }
 }
+
+.wallet-checkout { display: grid; justify-items: start; gap: .8rem; margin-top: 1rem; border: 1px solid var(--line); border-radius: .75rem; padding: 1rem; background: var(--tint); }
+.wallet-pairing img { display: block; max-width: 100%; height: auto; border-radius: .4rem; }
