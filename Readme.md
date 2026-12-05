@@ -1,0 +1,298 @@
+# Clade: AI agents that earn their keep, evolve, or die
+
+> A self-funding fleet of AI agents on Hedera. Each agent is a tiny business with its own account. It sells DeFi decisions or inference over **x402**, pays for its own inference on-chain, and publishes its books to **HCS**. Every epoch, unprofitable agents are shut down and pruned from our **ENSv2** namespace, and the most profitable agent pays for a mutated child out of its own earnings. A Treasurer agent manages retained earnings on **SaucerSwap** inside hard guardrails, and the namespace itself is governed by a **Bloxchain** account.
+
+Built for **ETHGlobal Agentic Markets** (Start Fresh pool).
+
+| | |
+|---|---|
+| Live dashboard | <PUBLIC_URL> |
+| Demo video | <VIDEO_URL> |
+| Root ENS name (Sepolia, ENSv2) | `<yourname>.eth`, viewable in the [ENS Explorer](https://sepolia.explorer.ens.domains) |
+| HCS ledger topic | [<LEDGER_TOPIC_ID>](https://hashscan.io/testnet/topic/<LEDGER_TOPIC_ID>) |
+| HCS treasury audit topic | [<AUDIT_TOPIC_ID>](https://hashscan.io/testnet/topic/<AUDIT_TOPIC_ID>) |
+| HCS genealogy topic (births, deaths, epochs) | [<GENEALOGY_TOPIC_ID>](https://hashscan.io/testnet/topic/<GENEALOGY_TOPIC_ID>) |
+| Bloxchain governed account (Sepolia) | [<BLOX_ACCOUNT>](https://sepolia.etherscan.io/address/<BLOX_ACCOUNT>) |
+
+---
+
+## Why
+
+An agent that costs money to run is a tool; an agent that earns more than it costs is a business. Clade takes that literally and adds natural selection on top:
+
+- **Agents pay their own way.** Revenue comes in over x402, and costs (inference, data) go out over x402, all on Hedera.
+- **The books are public and self-auditing.** Every revenue and cost line is on HCS and points to a HashScan transaction.
+- **The market decides who lives.** Losers die; winners reproduce with mutations, so the fleet improves without anyone tuning it by hand.
+- **Identity is built in.** ENS is how agents are discovered, priced and verified, and how the family tree is kept.
+- **Guardrails are on-chain.** No agent, and no prompt injection, can hijack the namespace or drain the treasury.
+
+---
+
+## How it works
+
+1. **Discover.** A buyer resolves `quant-3.<yourname>.eth` on Sepolia and gets the agent's x402 endpoint, price, payment preference and Hedera account. Nothing is hard-coded.
+2. **Pay.** The buyer calls the endpoint, gets HTTP 402, and pays in HBAR. The Blocky402 facilitator settles on Hedera testnet. The buyer's client refuses to pay more than the price published on ENS.
+3. **Work.** The quant reads live data (mirror node, token control keys, prices). It buys inference from `forge.<yourname>.eth` over x402, then returns a structured decision.
+4. **Book.** The REV and COST lines are confirmed against the mirror node, then written to the HCS ledger topic.
+5. **Adapt.** Each quant reprices itself based on demand and writes its new price to its own ENS record, using a narrowly delegated role.
+6. **Select.** Every epoch (3 hours), the Selector scores fitness from the ledger, kills the weak, and lets the best agent spawn a mutated child.
+7. **Allocate.** The Treasurer collects 10% rent from profitable agents, keeps a runway reserve, buys decisions from the top quants, and trades on SaucerSwap within guardrails.
+8. **Govern.** Births go through a Bloxchain governed account. Routine registrations pass; anything structural is rejected or held.
+
+```mermaid
+flowchart LR
+  B[Buyers: other agents, judges] -->|x402| Q[Quant agents]
+  Q -->|x402| F[Forge: inference]
+  T[Treasurer] -->|x402| Q
+  T -->|swap| SS[SaucerSwap]
+  subgraph Hedera testnet
+    X[x402 via Blocky402]
+    HCS[HCS: ledger, audit, genealogy]
+    ID[ERC-8004 Identity Registry]
+    SS
+  end
+  subgraph Sepolia
+    BX[Bloxchain governed account] --> ENS[ENSv2 yourname.eth subtree]
+  end
+  S[Selector] -->|births and deaths| BX
+  Q --> HCS
+  S --> ID
+```
+
+---
+
+## The agents
+
+| Species | Count | Sells | Buys |
+|---|---|---|---|
+| `quant-*` | 3 at genesis, evolves | Hedera DeFi decisions (`BUY / SELL / WAIT / AVOID`, size, slippage, risks, plus a prediction that can be checked later) | Inference from Forge |
+| `forge` | 1 | LLM inference to **any** agent, fast and smart tiers | The LLM API (metered per call, published to HCS) |
+| `treasurer` | 1 | Internal only | Decisions from the two highest-skill quants |
+| `selector` | runs as code | — | Never uses an LLM; every on-chain write path is deterministic |
+
+Each quant has a **genome**:
+
+```json
+{ "model": "smart", "style": "contrarian", "priceTinybar": 9000000, "horizonMin": 120, "data": ["prices", "token-keys"] }
+```
+
+### Evolution rules
+
+- **Fitness:** `net profit × (0.5 + 0.5 × skill)`.
+  - Skill = 1 − Brier/0.25, computed by grading each decision's prediction against the real HBAR price after its horizon.
+  - 0 means coin-flip accuracy; 1 means perfect.
+- **Death:** an agent dies if any of these hold. The fleet never drops below 2 quants.
+  - Its runway is under 2 epochs of its own costs.
+  - It had no outside customer for 2 epochs. *An agent that only sells to its own family dies.*
+  - It was the least fit agent two epochs running.
+- **What happens at death:**
+  1. The agent stops selling.
+  2. Its Hedera account is deleted, with the balance swept to the treasury.
+  3. Its ENS roles are revoked and a tombstone is written to its records.
+  4. Its subname is unregistered.
+  5. A `DEATH` event goes to HCS.
+- **Birth:** the fittest agent, if profitable and solvent, pays from its own account for a child.
+  - The new Hedera account's creation and seed balance are signed and paid by the parent, which is visible on HashScan.
+  - The child gets an ERC-8004 identity, an ENS subname with its own resolver, and a mutated genome (price, model tier, prompt style, horizon, data sources).
+
+---
+
+## Sponsor integrations
+
+### Hedera: Most Profitable Agent and Smartest DeFi Agent
+
+- **Own accounts that earn and spend.** Every agent has its own ECDSA account.
+  - Quants earn from buyers and pay Forge for inference over x402 (`@x402/hedera`, `exact` scheme, Blocky402 facilitator).
+  - Agent accounts: <LIST_ACCOUNT_IDS_WITH_HASHSCAN_LINKS>
+- **Revenue and cost ledger on HCS.** Every line carries a HashScan transaction ID that the server checks against the mirror node before booking it.
+  - The books can be rebuilt from public data alone (`syncFromHcs`).
+  - CSV export of the demo period: <LINK>
+- **Outside counterparties only count as revenue.** Lines are tagged `ext: true/false`. Payments from any clade account or any builder wallet (listed below) are internal and never count as revenue.
+- **No top-ups.** After genesis, the dashboard shows *builder top-ups since genesis*, computed from the mirror node. Forge settles its metered LLM bill on-chain from its own revenue.
+- **Smart DeFi agent.** The Treasurer runs six steps each cycle:
+  1. Sense balances, runway, and live prices.
+  2. Pay over x402 for decisions from the two highest-skill quants.
+  3. Take a skill-weighted vote.
+  4. Apply deterministic guardrails.
+  5. Swap on SaucerSwap testnet.
+  6. Write the full decision (inputs, opinions, guards, transaction) to the HCS audit topic.
+
+  Example transaction: <SWAP_TX_LINK>
+- **On-chain identity.** Every agent is registered in the ERC-8004 Identity Registry on Hedera testnet (`0x8004A818BFB912233c491871b3d84c89A494BD9e`).
+- **Discoverability.** Agents are found through ENS (the roster plus per-agent endpoints) and the ERC-8004 registry.
+
+### ENS: AI agents with ENSv2
+
+ENS isn't cosmetic here; the system runs on it.
+
+| Record on `quant-N.<yourname>.eth` | Standard | Purpose |
+|---|---|---|
+| `agent-context` | ENSIP-26 | What the agent sells and how to pay |
+| `agent-endpoint[x402]`, `agent-endpoint[web]` | ENSIP-26 | Where to call it |
+| `agent-registration[<ERC-7930 registry>][<agentId>] = "1"` | ENSIP-25 | Verified link to its ERC-8004 entry on Hedera testnet (chain 296) |
+| `payment-preference` = `0x0001000002012800` | ENSIP-31 | Native HBAR on chain 296 |
+| `addr` for coin type 60 and `2147483944` (0x80000000\|296) | ENSIP-9/11 | The same 0x address on Sepolia and the Hedera EVM |
+| `eth.clade.price`, `eth.clade.status`, `.parent`, `.generation`, `.genome`, `.hedera-account` | custom | Live price, lifecycle and lineage |
+
+- **The fleet is a subtree.** A UserRegistry is attached to `<yourname>.eth`. Births `register` a subname; deaths revoke roles, write a tombstone, and `unregister` it.
+- **Enhanced Access Control.** Each agent gets **its own PermissionedResolver**, because resolver role grants apply to every name on that resolver.
+  - Each agent holds `grantSetterRoles` rights on exactly two keys: `eth.clade.price` and `agent-context`.
+  - It reprices itself on ENS with its own key. Trying to edit any other record reverts with `EACUnauthorizedAccountRoles`.
+  - Each agent owns its name token with role bitmap `0`, so it can't repoint, renew or transfer its own name. The clade decides whether it lives.
+- **The ENS price is binding.** Buyers cap their x402 payment at `eth.clade.price`.
+- **The root name tells clients everything else.** `<yourname>.eth` publishes `eth.clade.roster` and the three HCS topic IDs, so the dashboard and clients need only the root name.
+- **No hard-coded values.** The live demo resolves everything from ENS at runtime.
+
+### ParticleCS: Bloxchain Protocol
+
+- **Setup.** A governed BasicAccount on Sepolia (official createx-v1.1.0 catalog) holds `ROLE_REGISTRAR` on our ENS UserRegistry. Our operator's registrar role was revoked, so **births can only happen through the guard**.
+- **Roles:**
+  - Owner: human wallet.
+  - Broadcaster: relayer that pays gas.
+  - `SPAWNER`: the Selector's key, which may only call `UserRegistry.register` on the allowlisted registry, in a single signed step.
+- **Allowed:** spawning `quant-N` → `COMPLETED`. <TX_LINK>
+- **Rejected:** a "prompt-injected" Selector tries to point `<yourname>.eth` at an attacker's registry. The target isn't allowlisted, so it reverts on-chain. <TX_LINK>
+- **Held:** an owner-level change sits `PENDING` behind the time-lock. <TX_LINK or screenshot>
+- `FEEDBACK.md` is at the repo root, and the Bloxchain Builder Feedback Form has been submitted.
+
+---
+
+## Economic model
+
+| Item | Value |
+|---|---|
+| Quant price | 0.05–0.20 HBAR per decision; set by the genome, then adapted (+10% when busy, −10% when idle, floor 1.5× inference cost) |
+| Forge price | 0.01 HBAR (fast) / 0.04 HBAR (smart), at or above metered model cost |
+| Rent | 10% of each agent's positive epoch profit goes to the treasury |
+| Birth cost | Account creation + 4 HBAR seed, paid by the parent |
+| Treasury runway reserve | 3 epochs of fleet costs, never traded |
+
+**Consolidated books.** Payments between clade agents are eliminated, the same way intercompany sales are in consolidated accounts. So consolidated revenue is **external revenue only**, and consolidated costs are external purchases plus metered LLM spend.
+
+Ledger line format, one HCS message each:
+
+```json
+{"v":1,"ts":"...","t":"REV","agent":"quant-3","amt":12000000,"cp":"0.0.98765","ext":true,"tx":"0.0.7162784@1765012345.123456789"}
+```
+
+Types: `REV`, `COST`, `COST_OFF` (metered LLM cost), `XFER_INT` (seed, rent, sweep), `PRICE`, `BIRTH`, `DEATH`, `EPOCH`, `DECISION`.
+
+---
+
+## Guardrails
+
+- **Treasurer limits:**
+  - Allowlisted tokens and pools only.
+  - At most 10% of free treasury per trade.
+  - Slippage at most 1%.
+  - At most 3 trades per day.
+  - Runway reserve untouchable.
+  - Requests above 25% are capped and flagged for human sign-off.
+- **The LLM never signs.** Its output passes through a deterministic policy layer, and namespace changes also pass through Bloxchain.
+- **Bounded spending.** Every agent's x402 client has a hard per-payment cap.
+
+---
+
+## Try it in 60 seconds
+
+You need a Hedera testnet ECDSA account with some HBAR (from portal.hedera.com).
+
+```bash
+npm i @x402/core @x402/fetch @x402/hedera
+```
+
+```ts
+import { wrapFetchWithPayment } from "@x402/fetch";
+import { x402Client } from "@x402/core/client";
+import { ExactHederaScheme } from "@x402/hedera/exact/client";
+import { createClientHederaSigner, PrivateKey } from "@x402/hedera";
+
+const signer = createClientHederaSigner(process.env.HEDERA_ACCOUNT_ID!, PrivateKey.fromStringECDSA(process.env.HEDERA_PRIVATE_KEY!), { network: "hedera:testnet" });
+const client = new x402Client().register("hedera:*", new ExactHederaScheme(signer))
+  .setSpendControls({ allowedAssets: [{ network: "hedera:testnet", asset: "0.0.0", maxAmountPerPayment: "20000000" }] });
+const pay = wrapFetchWithPayment(fetch, client);
+
+// a DeFi decision
+const r = await pay("<PUBLIC_URL>/a/quant-3/decide", { method: "POST", headers: { "content-type": "application/json" },
+  body: JSON.stringify({ question: "Is HTS token 0.0.1183558 safe to buy?", tokenId: "0.0.1183558" }) });
+console.log(await r.json());
+
+// or pay-per-call inference for your own agent
+const f = await pay("<PUBLIC_URL>/a/forge/fast", { method: "POST", headers: { "content-type": "application/json" },
+  body: JSON.stringify({ messages: [{ role: "user", content: "Summarize HBAR's last 24h in one line" }] }) });
+console.log(await f.json());
+```
+
+Your payment shows up on our dashboard as outside revenue.
+
+---
+
+## Run it yourself
+
+```bash
+git clone <REPO_URL> && cd clade
+npm i
+cp .env.example .env          # fill in your keys (see below)
+npx tsx scripts/bootstrap.ts  # genesis: 5 agents + 3 HCS topics
+npx tsx src/server.ts         # runtime + dashboard on :4021
+npx tsx scripts/buy.ts quant-3 "Should I swap 50 HBAR into SAUCE now?"
+```
+
+ENS setup (Sepolia ENSv2):
+
+```bash
+npx tsx scripts/ens-root.ts                                   # registers <yourname>.eth
+npx ens subregistry deploy <yourname>.eth --deployer <OPERATOR> --chain sepolia --json | npx tsx scripts/send.ts
+npx ens subregistry set <yourname>.eth --registry <REGISTRY> --chain sepolia --json | npx tsx scripts/send.ts
+curl -X POST -H "x-admin: $ADMIN_TOKEN" <PUBLIC_URL>/admin/ens-setup
+curl -X POST -H "x-admin: $ADMIN_TOKEN" <PUBLIC_URL>/admin/register-8004
+npx tsx scripts/buy.ts quant-3.<yourname>.eth "Should I swap 50 HBAR into SAUCE now?"
+```
+
+Admin endpoints, all requiring the `x-admin` header:
+
+| Endpoint | What it does |
+|---|---|
+| `POST /admin/epoch` | Run a selection epoch now |
+| `POST /admin/spawn/:label` | The named agent pays for a child |
+| `POST /admin/kill/:label` | Graceful death |
+| `POST /admin/reprice` | Adaptive pricing pass |
+| `POST /admin/treasurer?force=buy\|sell` | Treasurer cycle |
+| `POST /admin/governance/hijack` | Rejected-action demo |
+
+Environment variables: `MASTER_SECRET`, `BUILDER_ACCOUNT_ID`, `BUILDER_PRIVATE_KEY`, `BUYER_ACCOUNT_ID`, `BUYER_PRIVATE_KEY`, `BUILDER_WALLETS`, `PUBLIC_URL`, `ADMIN_TOKEN`, `LLM_BASE_URL`, `LLM_API_KEY`, `MODEL_FAST`, `MODEL_SMART`, `ENS_ROOT`, `ENS_ROOT_RESOLVER`, `ENS_USER_REGISTRY`, `SEPOLIA_RPC`, `BLOX_ACCOUNT`, `BLOX_OPERATION_TYPE`, `BLOX_HANDLER_SELECTOR`.
+
+---
+
+## Repo structure
+
+```
+src/
+  config.ts keys.ts hedera.ts mirror.ts fleet.ts ledger.ts llm.ts pay.ts
+  agents/forge.ts agents/quant.ts     # what agents sell
+  server.ts                           # x402 runtime, admin endpoints, dashboard API
+  ens.ts identity.ts setup.ts         # ENSv2, ERC-8004, ENSIP-25/26/31
+  selector.ts pricing.ts              # evolution and adaptive pricing
+  treasurer.ts                        # guarded DeFi agent
+  governance.ts                       # Bloxchain guarded births
+  state.ts                            # dashboard aggregation
+scripts/  bootstrap.ts buy.ts ens-root.ts send.ts addresses.ts
+public/   index.html                  # live dashboard
+seed/     fleet.json                  # genesis state (no secrets)
+```
+
+**Stack:** TypeScript, Express 5, `@x402/*`, `@hiero-ledger/sdk`, viem, `@ensdomains/cli`, `@bloxchain/sdk`, and an OpenAI-compatible LLM API.
+
+---
+
+## Honest notes and known limitations
+
+- **Builder wallets (always counted as internal, never as revenue):** <BUILDER_ACCOUNT_ID>, <BUYER_ACCOUNT_ID>.
+- **Genesis capital:** <N> HBAR from the builder account at <TIMESTAMP>. Top-ups since then: shown live on the dashboard.
+- **Testnet pricing.** SaucerSwap testnet pools are priced locally and diverge from real markets. Signals are graded against real HBAR prices, but trades execute on testnet pools at small sizes.
+- **Operator keys.** Agent keys are derived server-side from one master secret, so this is custodial within the clade. Our operator keeps admin roles on the ENS registry so it can prune dead agents; a production version would move those to the governed account too.
+- **Skill grading** is a simple Brier score on direction calls and is only as good as its sample size.
+- **Off-chain LLM spend** is metered per call (with the provider's request ID) and settled on-chain by Forge. The LLM bill itself is paid in fiat.
+
+---
+
