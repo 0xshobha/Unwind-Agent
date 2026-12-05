@@ -11,11 +11,14 @@ export async function runEpochCycle(state: EpochStore, fleet: string, environmen
   command: (script: string, args: string[]) => Promise<void>, now = new Date(), spendingAllowed = () => true) {
   const seconds = Math.floor(now.getTime() / 1000);
   const epoch = Math.floor(seconds / epochSeconds) - 1;
-  if (seconds % epochSeconds < 60) return;
-  if (!state.epoch(epoch)) await command("./run-selector.js", [fleet]);
-  if (!state.epoch(epoch)) return;
+  const ready = seconds % epochSeconds >= 60;
   const topic = environment.CLADE_GENEALOGY_TOPIC;
-  if (topic && state.epochPublications.next(topic)) await command("./hcs.js", ["epoch"]);
+  try {
+    if (ready && !state.epoch(epoch)) await command("./run-selector.js", [fleet]);
+  } finally {
+    if (topic && state.epochPublications.next(topic)) await command("./hcs.js", ["epoch"]);
+  }
+  if (!ready || !state.epoch(epoch)) return;
   const amount = environment.CLADE_TREASURY_AUTO_AMOUNT_TINYBAR;
   const owner = environment.CLADE_TREASURY_ADDRESS;
   if (amount && owner && spendingAllowed() && state.reserveBudget(`treasury-epoch:${epoch}`, 1n, 1n, now)) {
@@ -38,19 +41,27 @@ export function startEpochWorker(fleet: string, selectorPath: string, environmen
     if (result.stdout.trim()) console.log(result.stdout.trim());
   }
 
+  function logFailure(stage: string, error: unknown) {
+    const cause = error as { stdout?: string; stderr?: string; code?: string };
+    if (cause.stdout?.trim()) console.log(cause.stdout.trim());
+    const detail = typeof cause.stderr === "string" ? cause.stderr.trim().split("\n").at(-1) : cause.code;
+    console.error(`Clade ${stage}: ${detail || "command did not complete"}`);
+  }
+
+  async function publishTreasuryAudit() {
+    if (!treasury || !auditTopic) return;
+    await treasury.reconcile();
+    if (treasury.pendingTreasurySwaps().length) await command("./treasury.js", ["--reconcile"]);
+    if (treasury.treasuryPublications.next(auditTopic)) await command("./hcs.js", ["treasury"]);
+    if (treasury.marketPublications.next(auditTopic)) await command("./hcs.js", ["market"]);
+  }
+
   function tick() {
-    running ??= runEpochCycle(state, fleet, environment, command, new Date(), spendingAllowed).then(async () => {
-      if (!treasury || !auditTopic) return;
-      await treasury.reconcile();
-      if (treasury.pendingTreasurySwaps().length) await command("./treasury.js", ["--reconcile"]);
-      if (treasury.treasuryPublications.next(auditTopic)) await command("./hcs.js", ["treasury"]);
-      if (treasury.marketPublications.next(auditTopic)) await command("./hcs.js", ["market"]);
-    }).catch((error: unknown) => {
-      const cause = error as { stdout?: string; stderr?: string; code?: string };
-      if (cause.stdout?.trim()) console.log(cause.stdout.trim());
-      const detail = typeof cause.stderr === "string" ? cause.stderr.trim().split("\n").at(-1) : cause.code;
-      console.error(`Clade epoch worker: ${detail || "command did not complete"}`);
-    }).finally(() => { running = undefined; });
+    running ??= runEpochCycle(state, fleet, environment, command, new Date(), spendingAllowed)
+      .catch((error: unknown) => logFailure("epoch cycle", error))
+      .then(publishTreasuryAudit)
+      .catch((error: unknown) => logFailure("treasury audit", error))
+      .finally(() => { running = undefined; });
   }
 
   tick();

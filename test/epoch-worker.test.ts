@@ -38,3 +38,25 @@ test("the worker waits for the close, publishes the saved epoch, and does not re
     state.close();
   }
 });
+
+test("the worker retries an older epoch publication while the newly closed epoch is blocked", async () => {
+  const state = openLedger(":memory:", new Set(), new Set());
+  const close = new Date("2026-12-05T15:00:00Z");
+  const epoch = Math.floor(close.getTime() / 1000 / epochSeconds) - 1;
+  const environment = { CLADE_GENEALOGY_TOPIC: "0.0.20" };
+  const commands: string[] = [];
+  async function command(script: string) {
+    commands.push(script);
+    if (script === "./run-selector.js") throw new Error("Mirror Node is still indexing");
+  }
+  try {
+    state.recordEpoch({ epoch: epoch - 1, accounts: [], childCandidate: null });
+    await runEpochCycle(state, "fleet.json", environment, command, close);
+    assert.deepEqual(commands, ["./hcs.js"]);
+    const ready = new Date(close.getTime() + 60_000);
+    await assert.rejects(runEpochCycle(state, "fleet.json", environment, command, ready), /still indexing/);
+    assert.deepEqual(commands, ["./hcs.js", "./run-selector.js", "./hcs.js"]);
+  } finally {
+    state.close();
+  }
+});
