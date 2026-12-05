@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash, randomBytes } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -9,7 +10,7 @@ import express, { type ErrorRequestHandler } from "express";
 import { createPaidFetch, PaidRequestError } from "./buyer.ts";
 import { createControlTopic } from "./control-topic.ts";
 import { ledgerCsv } from "./ledger-csv.ts";
-import { hbarCloses, makeForecast, marketSource } from "./forecast.ts";
+import { hbarCloses, makeForecast, marketSource, type Forecast } from "./forecast.ts";
 import type { FleetSnapshot } from "./contracts.ts";
 import { createInference, factsFromReport, parseFacts, parseSignal } from "./inference.ts";
 import { normalizeTransactionId, openLedger, parseAccountList, summarizeLedgers, type LedgerEntries } from "./ledger.ts";
@@ -33,6 +34,7 @@ function receiptHash(session: string) {
 export async function createCladeService(env: NodeJS.ProcessEnv, dependencies: {
   facilitator?: FacilitatorClient;
   mirrorFetch?: typeof fetch;
+  marketFetch?: typeof fetch;
   additionalQuants?: ReadonlyMap<string, express.Express>;
   fleetLedgers?: readonly LedgerEntries[];
 } = {}) {
@@ -47,6 +49,7 @@ export async function createCladeService(env: NodeJS.ProcessEnv, dependencies: {
   if (!/^quant(?:-[a-z0-9][a-z0-9-]{0,23})?$/.test(quantLabel)) throw new Error("Invalid Quant route label");
   const route = `/a/${quantLabel}/tokens/:tokenId` as const;
   const forecastEnabled = env.CLADE_HBAR_FORECAST === "1";
+  const decisionRequest = forecastEnabled ? new AsyncLocalStorage<{ forecast?: Forecast }>() : undefined;
   const decisionRoute = `/a/${quantLabel}/decide`;
   const forgeRoute = "/a/forge/assess";
   const enforceSelector = env.CLADE_SELECTOR_ENFORCE === "1";
@@ -278,7 +281,8 @@ export async function createCladeService(env: NodeJS.ProcessEnv, dependencies: {
       response.status(400).json({ error: "Enter a Hedera token ID" });
       return;
     }
-    next();
+    if (decisionRequest) decisionRequest.run({}, next);
+    else next();
   });
 
   if (provider) app.post(forgeRoute, (request, response, next) => {
@@ -339,6 +343,8 @@ export async function createCladeService(env: NodeJS.ProcessEnv, dependencies: {
         transaction: result.transaction, from: result.payer, to: requirements.payTo,
         amountTinybar: requirements.amount, kind: "revenue",
       });
+      const forecast = decisionRequest?.getStore()?.forecast;
+      if (forecast && payTo === requirements.payTo) ledger.recordForecast(payTo, forecast, result.transaction);
     });
     await server.initialize();
 
@@ -456,9 +462,10 @@ export async function createCladeService(env: NodeJS.ProcessEnv, dependencies: {
       });
       const assessment = parseSignal(await inference.json());
       const now = Math.floor(Date.now() / 1000);
-      const closes = forecastEnabled ? await hbarCloses(now).catch(() => undefined) : undefined;
+      const closes = forecastEnabled ? await hbarCloses(now, dependencies.marketFetch).catch(() => undefined) : undefined;
       const forecast = closes && makeForecast(closes, now);
-      if (forecast) ledger.recordForecast(payTo, forecast);
+      const context = decisionRequest?.getStore();
+      if (context && forecast) context.forecast = forecast;
       response.json({ report, assessment, inferenceTransaction: settlement.transaction,
         ...(forecast ? { forecast: { ...forecast, source: marketSource } } : {}),
       });

@@ -14,6 +14,7 @@
     "test": "node --experimental-strip-types --test test/*.test.ts",
     "buy": "node --experimental-strip-types src/buy.ts",
     "publish:hcs": "node --experimental-strip-types src/hcs.ts",
+    "forecast:link": "node --experimental-strip-types src/link-forecast.ts",
     "select": "node --experimental-strip-types src/run-selector.ts",
     "ens:price": "node --experimental-strip-types src/ens-price.ts",
     "ens:records": "node --experimental-strip-types src/ens-records.ts",

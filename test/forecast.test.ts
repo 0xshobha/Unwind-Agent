@@ -15,9 +15,26 @@ test("forecasts use completed candles and grade against a fixed later close", as
   assert.ok(forecast);
   const ledger = openLedger(":memory:", new Set(), new Set());
   try {
-    assert.equal(ledger.recordForecast("0.0.10", forecast), true);
-    assert.equal(ledger.recordForecast("0.0.10", forecast), false);
+    const tx = "0.0.3-7205-908000387";
+    const late = "0.0.3-14400-908000387";
+    const sale = { transaction: tx, from: "0.0.11", to: "0.0.10", kind: "revenue" as const, amountTinybar: "5" };
+    assert.equal(ledger.recordForecast("0.0.10", forecast, tx), false);
+    ledger.record(sale);
+    ledger.record({ ...sale, transaction: late });
+    assert.equal(ledger.recordForecast("0.0.10", forecast, tx), true);
+    assert.equal(ledger.recordForecast("0.0.10", forecast, tx), false);
+    assert.equal(ledger.recordForecast("0.0.10", forecast, late), true);
     assert.deepEqual(ledger.ungradedForecasts(14399), []);
+    assert.deepEqual(ledger.ungradedForecasts(14400), []);
+    const mirror = (transaction: string, consensus: string) => ({
+      transaction_id: transaction, consensus_timestamp: consensus, result: "SUCCESS", name: "CRYPTOTRANSFER",
+      nonce: 0, scheduled: false, token_transfers: [], nft_transfers: [],
+      transfers: [{ account: sale.from, amount: -5, is_approval: false }, { account: sale.to, amount: 5, is_approval: false }],
+    });
+    await ledger.reconcile(async (url) => String(url).endsWith(late)
+      ? Response.json({ transactions: [mirror(late, "14400.000000000")] }) : new Response(null, { status: 404 }));
+    assert.deepEqual(ledger.ungradedForecasts(14400), []);
+    await ledger.reconcile(async () => Response.json({ transactions: [mirror(tx, "7215.000000000")] }));
     assert.equal(ledger.ungradedForecasts(14400).length, 1);
     const brier = gradeForecast(forecast, 1.02);
     assert.ok(Math.abs(brier - 0.2025) < 1e-8);

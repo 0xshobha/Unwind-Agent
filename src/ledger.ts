@@ -251,6 +251,13 @@ export function openLedger(path: string, team: ReadonlySet<string>, independent:
       brier REAL,
       PRIMARY KEY (account, target)
     ) STRICT;
+    CREATE TABLE IF NOT EXISTS hbar_forecast_payments (
+      tx TEXT PRIMARY KEY REFERENCES settlements(tx),
+      account TEXT NOT NULL,
+      target INTEGER NOT NULL,
+      FOREIGN KEY (account, target) REFERENCES hbar_forecasts(account, target)
+    ) STRICT;
+    CREATE INDEX IF NOT EXISTS hbar_forecast_payment_target ON hbar_forecast_payments(account, target);
     CREATE TABLE IF NOT EXISTS treasury_swaps (
       hash TEXT PRIMARY KEY,
       owner TEXT NOT NULL,
@@ -282,9 +289,20 @@ export function openLedger(path: string, team: ReadonlySet<string>, independent:
   `);
 
   const saveForecast = db.prepare("INSERT INTO hbar_forecasts (account, target, forecast) VALUES (?, ?, ?) ON CONFLICT DO NOTHING");
-  const ungradedForecasts = db.prepare("SELECT account, forecast FROM hbar_forecasts WHERE brier IS NULL AND target <= ?");
-  const grade = db.prepare("UPDATE hbar_forecasts SET target_usd = ?, brier = ? WHERE account = ? AND target = ? AND brier IS NULL");
-  const trackRecord = db.prepare("SELECT COUNT(brier) AS count, AVG(brier) AS brier FROM hbar_forecasts WHERE account = ? AND target <= ?");
+  const getForecast = db.prepare("SELECT forecast FROM hbar_forecasts WHERE account = ? AND target = ?");
+  const noteForecastPayment = db.prepare("INSERT INTO hbar_forecast_payments VALUES (?, ?, ?) ON CONFLICT DO NOTHING");
+  const eligibleForecast = `EXISTS (
+    SELECT 1 FROM hbar_forecast_payments p JOIN settlements s ON s.tx = p.tx
+    WHERE p.account = f.account AND p.target = f.target AND s.consensus_timestamp IS NOT NULL
+      AND CAST(s.consensus_timestamp AS INTEGER) >= json_extract(f.forecast, '$.baselineAt')
+      AND CAST(s.consensus_timestamp AS INTEGER) < f.target
+  )`;
+  const ungradedForecasts = db.prepare(`SELECT account, forecast FROM hbar_forecasts f
+    WHERE brier IS NULL AND target <= ? AND ${eligibleForecast}`);
+  const grade = db.prepare(`UPDATE hbar_forecasts AS f SET target_usd = ?, brier = ?
+    WHERE account = ? AND target = ? AND brier IS NULL AND ${eligibleForecast}`);
+  const trackRecord = db.prepare(`SELECT COUNT(brier) AS count, AVG(brier) AS brier FROM hbar_forecasts f
+    WHERE account = ? AND target <= ? AND ${eligibleForecast}`);
 
   const linkMarketPayment = db.prepare("INSERT INTO market_event_payments (market, settlement) VALUES (?, ?)");
   const saveMarketEvent = db.prepare("INSERT INTO market_events VALUES (?, ?, ?) ON CONFLICT DO NOTHING");
@@ -691,8 +709,20 @@ export function openLedger(path: string, team: ReadonlySet<string>, independent:
         return true;
       });
     },
-    recordForecast(account: string, forecast: Forecast) {
-      return saveForecast.run(account, forecast.targetAt, JSON.stringify(forecast)).changes === 1;
+    recordForecast(account: string, forecast: Forecast, transaction: string) {
+      const id = normalizeTransactionId(transaction);
+      const receipt = getOne.get(id);
+      if (receipt?.kind !== "revenue" || receipt.recipient !== account) return false;
+      return atomic(() => {
+        const data = JSON.stringify(forecast);
+        saveForecast.run(account, forecast.targetAt, data);
+        if (getForecast.get(account, forecast.targetAt)?.forecast !== data) return false;
+        return noteForecastPayment.run(id, account, forecast.targetAt).changes === 1;
+      });
+    },
+    forecastFor(account: string, target: number) {
+      const row = getForecast.get(account, target);
+      return row ? JSON.parse(row.forecast as string) as Forecast : undefined;
     },
     ungradedForecasts(through: number) {
       return ungradedForecasts.all(through).map((row) => ({
