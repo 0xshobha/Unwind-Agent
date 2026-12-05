@@ -9,6 +9,7 @@ type Result = {
   ledger: LedgerSnapshot | null;
   fleet: FleetSnapshot | null;
 };
+type TrackedReceipt = { transaction: string; consensusTimestamp: string | null };
 
 function GenealogyMessage({ publication }: { publication: FleetPublication | null }) {
   if (!publication) return "Awaiting publication";
@@ -22,7 +23,9 @@ export function AgentBooks({ transaction }: { transaction?: string }) {
   const [generation, setGeneration] = useState(0);
   const [loading, setLoading] = useState(true);
   const [control, setControl] = useState<ControlStatus | null>(null);
-  const tracked = result?.ledger?.entries.find((entry) => entry.transaction === transaction);
+  const [trackedReceipt, setTrackedReceipt] = useState<TrackedReceipt | null>(null);
+  const tracked = trackedReceipt?.transaction === transaction ? trackedReceipt :
+    result?.ledger?.entries.find((entry) => entry.transaction === transaction);
 
   useEffect(() => {
     let cancelled = false;
@@ -41,23 +44,27 @@ export function AgentBooks({ transaction }: { transaction?: string }) {
   }, [generation]);
 
   useEffect(() => {
-    if (!transaction || tracked?.consensusTimestamp) return;
+    if (!transaction) return;
+    const id = transaction;
     let cancelled = false;
     let retry: ReturnType<typeof setTimeout> | undefined;
     const stopAt = Date.now() + 45_000;
     async function refreshReceipt() {
-      const ledger = await request<LedgerSnapshot>("/api/ledger").catch(() => undefined);
+      const receipt = await request<TrackedReceipt | null>(`/api/ledger/settlements/${encodeURIComponent(id)}`)
+        .catch(() => undefined);
       if (cancelled) return;
-      if (ledger) setResult((current) => ({ ledger, fleet: current?.fleet ?? null }));
-      const confirmed = ledger?.entries.some((entry) => entry.transaction === transaction && entry.consensusTimestamp);
-      if (!confirmed && Date.now() < stopAt) retry = setTimeout(refreshReceipt, 2500);
+      if (receipt?.transaction === id) setTrackedReceipt(receipt);
+      if (receipt?.consensusTimestamp) {
+        const ledger = await request<LedgerSnapshot>("/api/ledger").catch(() => undefined);
+        if (!cancelled && ledger) setResult((current) => ({ ledger, fleet: current?.fleet ?? null }));
+      } else if (Date.now() < stopAt) retry = setTimeout(refreshReceipt, 2500);
     }
     void refreshReceipt();
     return () => {
       cancelled = true;
       clearTimeout(retry);
     };
-  }, [transaction, tracked?.consensusTimestamp]);
+  }, [transaction, generation]);
 
   useEffect(() => {
     let cancelled = false;
@@ -109,10 +116,21 @@ export function AgentBooks({ transaction }: { transaction?: string }) {
           </div>
         </div>
         <p role="status">
-          {transaction ? tracked?.consensusTimestamp ? "Your payment is verified on Mirror Node." : "Your payment is awaiting Mirror Node verification." :
+          {transaction ? tracked?.consensusTimestamp ? "Your payment is verified on Mirror Node." :
+            tracked ? "Your receipt is awaiting Mirror Node verification." : "No settlement receipt found yet. Check this transaction before retrying." :
             loading ? "Loading settlements…" : !ledger ? "Could not load the ledger. Refresh to retry." :
             entries.length ? "" : "There are no payment receipts yet."}
         </p>
+        {transaction && (
+          <p>
+            <a href={`https://testnet.mirrornode.hedera.com/api/v1/transactions/${encodeURIComponent(transaction)}`}
+              target="_blank" rel="noopener noreferrer">Track {transaction} on Mirror Node</a>
+            {tracked?.consensusTimestamp && (
+              <> · <a href={`https://hashscan.io/testnet/transaction/${encodeURIComponent(tracked.consensusTimestamp)}`}
+                target="_blank" rel="noopener noreferrer">View on HashScan</a></>
+            )}
+          </p>
+        )}
         {entries.length > 0 && (
           <div className="scroll">
             <table>

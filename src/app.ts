@@ -184,6 +184,16 @@ export async function createCladeService(env: NodeJS.ProcessEnv, dependencies: {
     response.json(snapshot());
   });
 
+  app.get("/api/ledger/settlements/:transaction", (request, response) => {
+    response.set("Cache-Control", "no-store");
+    let receipt;
+    try { receipt = ledger.settlement(request.params.transaction); } catch {
+      response.status(400).json({ error: "Enter a Hedera testnet transaction ID" });
+      return;
+    }
+    response.json(receipt ? { transaction: receipt.transaction, consensusTimestamp: receipt.consensusTimestamp } : null);
+  });
+
   app.get("/api/ledger.csv", (_request, response) => {
     response.set("Cache-Control", "no-store");
     response.attachment("clade-ledger.csv").type("text/csv").send(ledgerCsv(snapshot().entries));

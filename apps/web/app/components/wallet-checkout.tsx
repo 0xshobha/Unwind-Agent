@@ -111,7 +111,9 @@ export function WalletCheckout({ challenge, tokenId, config, onPaid, onBusy, onA
       if (report.tokenId !== tokenId) throw new Error("The payment settled but the returned report is for a different token.");
       onPaid(report, expectedTransaction);
     } catch (error) {
-      setStatus(error instanceof Error ? error.message : "The wallet did not complete payment.");
+      setStatus(error instanceof Error && (error.name === "TimeoutError" || error.name === "AbortError")
+        ? "The request timed out. Check settlements before trying again."
+        : error instanceof Error ? error.message : "The wallet did not complete payment.");
     } finally {
       locked.current = false;
       setBusy(false);

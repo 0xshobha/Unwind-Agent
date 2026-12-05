@@ -72,6 +72,9 @@ test("a successful x402 report records one pending receipt and recognizes revenu
     assert.ok(address && typeof address === "object");
     const base = `http://127.0.0.1:${address.port}`;
     const ledger = async () => (await fetch(`${base}/api/ledger`)).json();
+    const receiptUrl = `${base}/api/ledger/settlements/${encodeURIComponent(transaction)}`;
+    assert.equal((await fetch(`${base}/api/ledger/settlements/invalid`)).status, 400);
+    assert.equal(await (await fetch(receiptUrl)).json(), null);
     const quote = async (endpoint: string) => {
       const response = await fetch(endpoint, { headers: { Accept: "application/json" } });
       assert.equal(response.status, 402);
@@ -135,6 +138,7 @@ test("a successful x402 report records one pending receipt and recognizes revenu
     const pending = await ledger();
     assert.equal(pending.externalRevenueTinybar, "0");
     assert.equal(pending.entries[0]?.consensusTimestamp, null);
+    assert.deepEqual(await (await fetch(receiptUrl)).json(), { transaction, consensusTimestamp: null });
     mirrorHasTransfer = true;
     await service.reconcile();
     await service.reconcile();
@@ -142,6 +146,9 @@ test("a successful x402 report records one pending receipt and recognizes revenu
     assert.equal(verified.externalRevenueTinybar, String(amount));
     assert.equal(verified.entries.length, 1);
     assert.equal(verified.entries[0]?.transaction, transaction);
+    assert.deepEqual(await (await fetch(receiptUrl)).json(), {
+      transaction, consensusTimestamp: verified.entries[0].consensusTimestamp,
+    });
     assert.equal(verified.externalPayerCount, 1);
     const csv = await fetch(`${base}/api/ledger.csv`);
     assert.equal(csv.status, 200);

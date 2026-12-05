@@ -455,6 +455,10 @@ export function openLedger(path: string, team: ReadonlySet<string>, independent:
   const saveEnsPrice = db.prepare(`INSERT INTO ens_price_attempts (label, epoch, hash, resolver, delegate, signed)
     VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`);
   const finishEnsPrice = db.prepare("UPDATE ens_price_attempts SET outcome = ?, signed = '' WHERE hash = ? AND outcome IS NULL");
+  function settlement(transaction: string) {
+    const row = getOne.get(normalizeTransactionId(transaction));
+    return row ? entry(row) : null;
+  }
   return {
     pendingEnsPrices() {
       return ensPrices.all().map((row) => ({
@@ -523,9 +527,10 @@ export function openLedger(path: string, team: ReadonlySet<string>, independent:
       });
     },
     verifiedSettlement(transaction: string) {
-      const row = getOne.get(normalizeTransactionId(transaction));
-      return row?.consensus_timestamp ? entry(row) : undefined;
+      const receipt = settlement(transaction);
+      return receipt?.consensusTimestamp ? receipt : undefined;
     },
+    settlement,
     settledInWindow(from: number, until: number) {
       return windowed.all(`${from}.000000000`, `${until}.000000000`).map(entry);
     },
