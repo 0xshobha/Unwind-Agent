@@ -1,7 +1,7 @@
 import { birthFeeCap } from "../src/birth-policy.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { liveBalanceForClosedEpoch, selectEpoch, type AgentEconomics } from "../src/selector.ts";
+import { inferencePriceFloor, liveBalanceForClosedEpoch, selectEpoch, type AgentEconomics } from "../src/selector.ts";
 
 const agents: AgentEconomics[] = [1, 2, 3].map((index) => ({
   label: `quant-${index}`, account: `0.0.${index}`, status: "active",
@@ -36,4 +36,14 @@ test("a proposed child requires profit funding and remaining runway", () => {
   assert.equal(result.accounts[0]?.nextPriceTinybar, "11");
   const insufficient = selectEpoch(10, [{ ...winner, balance: birthFeeCap + 13n }, ...agents.slice(1)], undefined, 10n);
   assert.equal(insufficient.childCandidate, null);
+});
+
+test("rising inference costs correct stale prices and bound an inherited quote", () => {
+  const floor = inferencePriceFloor(7n);
+  assert.equal(floor, 11n);
+  const winner = { ...agents[0]!, minimumPrice: floor, price: 9n, externalOrders: 2,
+    revenue: birthFeeCap + 20n, balance: birthFeeCap + 20n };
+  const result = selectEpoch(10, [winner, ...agents.slice(1)], undefined, 10n);
+  assert.equal(result.accounts[0]?.nextPriceTinybar, "11");
+  assert.equal(result.childCandidate?.priceTinybar, "11");
 });

@@ -9,6 +9,7 @@ import { createPaidFetch } from "./buyer.ts";
 import type { FleetSnapshot } from "./contracts.ts";
 import { createInference, parseFacts, parseSignal } from "./inference.ts";
 import { openLedger, parseAccountList } from "./ledger.ts";
+import { inferencePriceFloor } from "./selector.ts";
 import { getTokenReport, isEntityId, TokenReportError } from "./token-report.ts";
 
 export async function createCladeService(env: NodeJS.ProcessEnv, dependencies: {
@@ -53,10 +54,11 @@ export async function createCladeService(env: NodeJS.ProcessEnv, dependencies: {
     const supplier = required("CLADE_FORGE_ACCOUNT");
     const cap = boundedInteger("CLADE_FORGE_MAX_TINYBAR");
     const dailyLimit = boundedInteger("CLADE_FORGE_DAILY_TINYBAR");
-    if (cap >= BigInt(priceTinybar) || dailyLimit < cap) throw new Error("Forge limits must leave a per-request margin and fit the daily budget");
+    const quoteFloor = inferencePriceFloor(cap);
+    if (quoteFloor > BigInt(priceTinybar) || dailyLimit < cap) throw new Error("The initial Quant quote must cover 1.5 times the Forge cap, and the daily budget must cover one call");
 
     return {
-      supplier, cap, dailyLimit,
+      supplier, cap, dailyLimit, quoteFloor,
       url: new URL(required("CLADE_FORGE_URL")),
       pay: createPaidFetch(payTo, required("CLADE_QUANT_PRIVATE_KEY"), supplier, String(cap)),
     };
@@ -211,7 +213,7 @@ export async function createCladeService(env: NodeJS.ProcessEnv, dependencies: {
       ...accepts,
       price: async () => {
         const proposed = BigInt(quantDecision()?.nextPriceTinybar ?? priceTinybar);
-        const floor = forge ? forge.cap + 1n : 1n;
+        const floor = forge?.quoteFloor ?? 1n;
         return { asset: "0.0.0", amount: String(proposed < floor ? floor : proposed) };
       },
     };

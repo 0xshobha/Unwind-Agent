@@ -2,10 +2,10 @@ import { existsSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { readFile } from "node:fs/promises";
 import { openLedger, parseAccountList } from "./ledger.ts";
-import { liveBalanceForClosedEpoch, selectEpoch, epochSeconds, type AgentEconomics } from "./selector.ts";
+import { liveBalanceForClosedEpoch, selectEpoch, epochSeconds, inferencePriceFloor, type AgentEconomics } from "./selector.ts";
 import { isEntityId } from "./token-report.ts";
 
-type FleetMember = { label: string; account: string; price: string; min: string; max: string; ledger?: string };
+type FleetMember = { label: string; account: string; price: string; min: string; max: string; ledger?: string; inferenceCapTinybar?: string };
 
 function parseFleet(value: unknown): FleetMember[] {
   if (!Array.isArray(value) || value.length < 2 || value.length > 32) throw new Error("Configure 2 to 32 agents");
@@ -13,15 +13,17 @@ function parseFleet(value: unknown): FleetMember[] {
   return value.map((item: unknown) => {
     if (typeof item !== "object" || item === null) throw new Error("Invalid fleet member");
     const row = item as Record<string, unknown>;
-    const { label, account, price, min, max, ledger } = row;
+    const { label, account, price, min, max, ledger, inferenceCapTinybar } = row;
     if (typeof label !== "string" || !/^[a-z][a-z0-9-]{0,30}$/.test(label) ||
         typeof account !== "string" || !isEntityId(account) || account === "0.0.0" || used.has(account) ||
         typeof price !== "string" || typeof min !== "string" || typeof max !== "string" ||
         ![price, min, max].every((value) => /^[1-9]\d{0,17}$/.test(value)) ||
         BigInt(min) > BigInt(price) || BigInt(price) > BigInt(max) ||
+        (inferenceCapTinybar !== undefined && (typeof inferenceCapTinybar !== "string" ||
+          !/^[1-9]\d{0,17}$/.test(inferenceCapTinybar) || inferencePriceFloor(BigInt(inferenceCapTinybar)) > BigInt(price))) ||
         (ledger !== undefined && (typeof ledger !== "string" || !ledger.trim() || ledger === ":memory:"))) throw new Error("Invalid fleet account, label or price bounds");
     used.add(account);
-    return { label, account, price, min, max, ledger };
+    return { label, account, price, min, max, ledger, inferenceCapTinybar };
   });
 }
 
@@ -77,10 +79,18 @@ async function run() {
       const sales = rows.filter((row) => row.kind === "revenue" && row.to === member.account && row.classification === "independent");
       const costs = rows.filter((row) => row.kind === "cost" && row.from === member.account);
       const sum = (items: typeof rows) => items.reduce((total, entry) => total + BigInt(entry.amountTinybar), 0n);
+      const maxInput = costs.reduce((largest, entry) => {
+        const amount = BigInt(entry.amountTinybar);
+        return amount > largest ? amount : largest;
+      }, BigInt(member.inferenceCapTinybar ?? "0"));
+      const floor = inferencePriceFloor(maxInput);
+      const minimum = BigInt(member.min);
+      const maximum = BigInt(member.max);
+      if (floor > maximum) throw new Error(`The inference margin exceeds the configured maximum price for ${member.label}`);
       return {
         label: member.label, account: member.account, status: prior?.action === "pause" ? "paused" : "active",
         price: BigInt(prior?.nextPriceTinybar ?? member.price),
-        minimumPrice: BigInt(member.min), maximumPrice: BigInt(member.max),
+        minimumPrice: minimum > floor ? minimum : floor, maximumPrice: maximum,
         revenue: sum(sales), costs: sum(costs), externalOrders: sales.length, balance: liveBalance,
       };
     }))).filter((agent) => agent !== undefined);

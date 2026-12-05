@@ -3,6 +3,10 @@ import type { EpochDecision } from "./contracts.ts";
 
 export const epochSeconds = 3 * 60 * 60;
 
+export function inferencePriceFloor(cost: bigint) {
+  return (3n * cost + 1n) / 2n;
+}
+
 export function liveBalanceForClosedEpoch(input: unknown, account: string, close: number): bigint | undefined {
   const item = input as {
     account?: unknown; created_timestamp?: unknown; deleted?: unknown; balance?: { balance?: unknown };
@@ -71,8 +75,9 @@ export function selectEpoch(
       let next = agent.price;
       const candidate = agent.externalOrders >= 3 ? (agent.price * 11n + 9n) / 10n : agent.price * 9n / 10n;
       if (!pause && (agent.externalOrders === 0 || agent.externalOrders >= 3)) {
-        next = candidate > agent.maximumPrice ? agent.maximumPrice : candidate < agent.minimumPrice ? agent.minimumPrice : candidate;
+        next = candidate;
       }
+      next = keepPriceInBounds(next, agent);
       return {
         label: agent.label,
         account: agent.account,
@@ -89,8 +94,12 @@ export function selectEpoch(
     }),
     childCandidate: eligible ? {
       parent: eligible.account,
-      priceTinybar: String(eligible.price > eligible.minimumPrice ? eligible.price - 1n : eligible.price),
+      priceTinybar: String(keepPriceInBounds(eligible.price - 1n, eligible)),
       seedTinybar: String(seed),
     } : null,
   };
+}
+
+function keepPriceInBounds(price: bigint, agent: AgentEconomics) {
+  return price > agent.maximumPrice ? agent.maximumPrice : price < agent.minimumPrice ? agent.minimumPrice : price;
 }
