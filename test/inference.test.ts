@@ -32,3 +32,15 @@ test("daily spending reservations apply atomically and reset by UTC day", () => 
     ledger.close();
   }
 });
+
+test("Forge accepts keyless loopback inference and keeps cloud authorization off local calls", async () => {
+  const facts = parseFacts({ tokenId: "0.0.1183558", status: "active", restrictions: [], controls: [] });
+  const local = createInference(new URL("http://127.0.0.1:8080/v1/chat/completions"), "cloud-key-fixture", "local", async (_url, init) => {
+    assert.equal(new Headers(init?.headers).has("Authorization"), false);
+    assert.equal(JSON.parse(String(init?.body)).response_format.type, "json_schema");
+    return Response.json({ choices: [{ message: { content: '{"signal":"WAIT","rationale":"Review the source metadata."}' } }] });
+  });
+  assert.equal((await local(facts)).signal, "WAIT");
+  assert.throws(() => createInference(new URL("http://example.invalid"), undefined, "local"), /explicit loopback/);
+  assert.throws(() => createInference(new URL("https://example.invalid"), undefined, "remote"), /CLADE_LLM_API_KEY/);
+});

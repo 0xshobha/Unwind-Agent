@@ -35,21 +35,31 @@ function stringList(value: unknown): value is string[] {
     value.every((element) => typeof element === "string" && element.length <= 150);
 }
 
-export function createInference(endpoint: URL, apiKey: string, model: string, get = fetch) {
-  if (endpoint.protocol !== "https:" || endpoint.username || endpoint.password) {
-    throw new Error("Forge inference endpoint must use HTTPS");
+export function createInference(endpoint: URL, apiKey: string | undefined, model: string, get = fetch) {
+  const loopback = endpoint.protocol === "http:" && ["127.0.0.1", "[::1]"].includes(endpoint.hostname);
+  if ((!loopback && endpoint.protocol !== "https:") || endpoint.username || endpoint.password || endpoint.hash) {
+    throw new Error("Forge inference endpoint must use HTTPS or an explicit loopback HTTP address");
   }
+  if (!loopback && !apiKey) throw new Error("Set CLADE_LLM_API_KEY for remote Forge inference");
+  const headers = new Headers({ "Content-Type": "application/json" });
+  if (!loopback) headers.set("Authorization", `Bearer ${apiKey}`);
+  const responseFormat = loopback ? {
+    type: "json_schema", json_schema: { name: "token_control_assessment", strict: true, schema: {
+      type: "object", additionalProperties: false, required: ["signal", "rationale"],
+      properties: { signal: { type: "string", enum: ["REVIEW", "WAIT", "AVOID"] }, rationale: { type: "string" } },
+    } },
+  } : { type: "json_object" };
   return async (facts: TokenFacts) => {
     const response = await get(endpoint, {
       method: "POST",
       redirect: "error",
-      headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
-      signal: AbortSignal.timeout(15_000),
+      headers,
+      signal: AbortSignal.timeout(loopback ? 25_000 : 15_000),
       body: JSON.stringify({
         model,
         temperature: 0,
         max_tokens: 250,
-        response_format: { type: "json_object" },
+        response_format: responseFormat,
         messages: [
           {
             role: "system",

@@ -2,7 +2,7 @@
 
 ## Local build
 
-Clade uses Next.js App Router, React and TypeScript for the dashboard, and Express for x402, Hedera queries and the SQLite ledger. The production build serves both from the same origin. Token-control reports use live Hedera testnet Mirror Node data. Reports identify token controls such as pause, freeze, and supply keys and include the source URL. The architecture below describes the broader Clade proposal. The first signed Hedera testnet purchase and HCS publication are verified. The independent-buyer and paid-inference demo, live ENS setup, treasury swap, and live governance verification remain open.
+Clade uses Next.js App Router, React and TypeScript for the dashboard, and Express for x402, Hedera queries and the SQLite ledger. The production build serves both from the same origin. Token-control reports use live Hedera testnet Mirror Node data. Reports identify token controls such as pause, freeze, and supply keys and include the source URL. The architecture below describes the broader Clade proposal. A signed team purchase, paid Forge inference, and HCS receipt publication are verified on Hedera testnet. The independent-buyer sale, live ENS setup, treasury swap, and live governance verification remain open.
 
 Requires Node 22 and pnpm 10.34.5.
 
@@ -39,6 +39,13 @@ On December 5, 2026, a team buyer paid Quant 0.05 HBAR through Blocky402 and rec
 | Buyer `0.0.11742879` paid Quant 0.05 testnet HBAR | [Payment settlement](https://hashscan.io/testnet/transaction/1796461996.320372104) |
 | HCS topic `0.0.11742947`, sequence 1 | [Ledger publication](https://hashscan.io/testnet/transaction/1796462026.733371104) · [Mirror Node message](https://testnet.mirrornode.hedera.com/api/v1/topics/0.0.11742947/messages/1) |
 
+A second signed team purchase on December 5 called `/a/quant/decide`. Quant paid Forge for structured inference from Qwen2.5-0.5B-Instruct running locally through llama.cpp. Forge returned `WAIT` for the live SAUCE metadata, and the buyer received the decision. Mirror Node confirmed both transfers and both receipt messages. The Quant and Forge books record the same inference transaction as a cost and revenue, respectively. Both transfers are classified as team activity, so external revenue remains zero.
+
+| Evidence | Onchain record |
+| --- | --- |
+| Quant paid Forge 0.01 testnet HBAR for inference | [Payment settlement](https://hashscan.io/testnet/transaction/1796464886.798297104) · [HCS cost receipt, sequence 2](https://testnet.mirrornode.hedera.com/api/v1/topics/0.0.11742947/messages/2) |
+| Team buyer paid Quant 0.05 testnet HBAR for the assessment | [Payment settlement](https://hashscan.io/testnet/transaction/1796464888.108853104) · [HCS revenue receipt, sequence 3](https://testnet.mirrornode.hedera.com/api/v1/topics/0.0.11742947/messages/3) |
+
 ### Bootstrap testnet accounts
 
 Put the funded testnet ECDSA payer key in `testnet-payer.key` inside a private directory outside the repository, with file mode 600. Run `pnpm bootstrap <absolute-setup-directory>` to check the payer on Mirror Node. With `--send`, it creates separate Quant and Forge accounts with a 1 testnet HBAR seed each and a submit-key-protected HCS ledger topic. It stores agent keys and retry data in the setup directory and prints public account and topic IDs. The first testnet purchase can use the payer as the buyer and the Quant as the recipient. Include the payer and Forge IDs in `CLADE_TEAM_ACCOUNTS` for that run. [Official testnet faucet](https://portal.hedera.com/faucet)
@@ -60,6 +67,8 @@ Set `CLADE_GENEALOGY_TOPIC` on the dashboard service as well as the publisher. T
 ### Quant and Forge
 
 Run two service instances with separate Hedera testnet accounts and ledger paths. Forge enables `POST /a/forge/assess` with `CLADE_LLM_ENDPOINT` (HTTPS chat-completions URL), `CLADE_LLM_API_KEY`, `CLADE_LLM_MODEL` and `CLADE_LLM_DAILY_CALL_LIMIT`. On the quant instance, use the quant's account as `CLADE_PAY_TO`, set its ECDSA key as `CLADE_QUANT_PRIVATE_KEY`, and configure `CLADE_FORGE_URL`, `CLADE_FORGE_ACCOUNT`, `CLADE_FORGE_MAX_TINYBAR` and `CLADE_FORGE_DAILY_TINYBAR`. The maximum inference price must be below the quant's own quote. The reservation counts against the day's limit even if the upstream call fails, so retries cannot exceed the configured allowance.
+
+Forge can also use a separately running local model. Start a compatible `llama-server` bound to `127.0.0.1` with a model such as Qwen2.5-0.5B-Instruct, then set `CLADE_LLM_ENDPOINT=http://127.0.0.1:8080/v1/chat/completions` and `CLADE_LLM_MODEL` to the server's model ID or alias. The local request uses schema-constrained output and sends no cloud API key. The Hedera testnet x402 payment from Quant to Forge still applies. [llama.cpp server](https://github.com/ggml-org/llama.cpp/blob/master/tools/server/README.md) · [Qwen model](https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF)
 
 ```bash
 pnpm buy http://127.0.0.1:4021/a/quant/decide 0.0.1183558

@@ -44,7 +44,7 @@ export async function createCladeService(env: NodeJS.ProcessEnv, dependencies: {
   }
 
   const provider = env.CLADE_LLM_ENDPOINT ? {
-    infer: createInference(new URL(env.CLADE_LLM_ENDPOINT), required("CLADE_LLM_API_KEY"), required("CLADE_LLM_MODEL")),
+    infer: createInference(new URL(env.CLADE_LLM_ENDPOINT), env.CLADE_LLM_API_KEY, required("CLADE_LLM_MODEL")),
     dailyLimit: boundedInteger("CLADE_LLM_DAILY_CALL_LIMIT"),
   } : undefined;
 
