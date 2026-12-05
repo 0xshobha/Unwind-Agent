@@ -2,7 +2,7 @@ import { existsSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { readFile } from "node:fs/promises";
 import { openLedger, parseAccountList } from "./ledger.ts";
-import { selectEpoch, epochSeconds, type AgentEconomics } from "./selector.ts";
+import { liveBalanceForClosedEpoch, selectEpoch, epochSeconds, type AgentEconomics } from "./selector.ts";
 import { isEntityId } from "./token-report.ts";
 
 type FleetMember = { label: string; account: string; price: string; min: string; max: string; ledger?: string };
@@ -25,17 +25,12 @@ function parseFleet(value: unknown): FleetMember[] {
   });
 }
 
-async function balance(account: string) {
+async function balance(account: string, close: number) {
   const response = await fetch(`https://testnet.mirrornode.hedera.com/api/v1/accounts/${account}`, {
     signal: AbortSignal.timeout(5000),
   });
   if (!response.ok) throw new Error(`Mirror Node balance unavailable for ${account}`);
-  const item = await response.json();
-  const amount = item?.balance?.balance;
-  if (item.account !== account || item.deleted || !Number.isSafeInteger(amount) || amount < 0) {
-    throw new Error(`Invalid Mirror Node balance for ${account}`);
-  }
-  return BigInt(amount);
+  return liveBalanceForClosedEpoch(await response.json(), account, close);
 }
 
 async function run() {
@@ -57,6 +52,7 @@ async function run() {
   }
   const selector = openLedger(process.env.CLADE_SELECTOR_PATH ?? fallback, team, independent);
   const epoch = Math.floor(Date.now() / 1000 / epochSeconds) - 1;
+  const close = (epoch + 1) * epochSeconds;
   try {
     const previous = selector.latestEpoch();
     if (previous?.epoch === epoch) {
@@ -67,13 +63,15 @@ async function run() {
     for (const path of paths) {
       const agentLedger = openLedger(path, team, independent);
       try {
-        receipts.set(path, agentLedger.settledInWindow(epoch * epochSeconds, (epoch + 1) * epochSeconds));
+        receipts.set(path, agentLedger.settledInWindow(epoch * epochSeconds, close));
       } finally {
         agentLedger.close();
       }
     }
     const participating = members.filter(({ account }) => !selector.retirement(account));
-    const fleet = await Promise.all(participating.map(async (member): Promise<AgentEconomics> => {
+    const fleet = (await Promise.all(participating.map(async (member): Promise<AgentEconomics | undefined> => {
+      const liveBalance = await balance(member.account, close);
+      if (liveBalance === undefined) return;
       const rows = receipts.get(sources.get(member.account) ?? fallback) ?? [];
       const prior = previous?.accounts.find(({ account }) => account === member.account);
       const sales = rows.filter((row) => row.kind === "revenue" && row.to === member.account && row.classification === "independent");
@@ -83,9 +81,12 @@ async function run() {
         label: member.label, account: member.account, status: prior?.action === "pause" ? "paused" : "active",
         price: BigInt(prior?.nextPriceTinybar ?? member.price),
         minimumPrice: BigInt(member.min), maximumPrice: BigInt(member.max),
-        revenue: sum(sales), costs: sum(costs), externalOrders: sales.length, balance: await balance(member.account),
+        revenue: sum(sales), costs: sum(costs), externalOrders: sales.length, balance: liveBalance,
       };
-    }));
+    }))).filter((agent) => agent !== undefined);
+    if (fleet.length < 2) {
+      throw new Error(`Epoch ${epoch} closed before at least two configured agents were eligible. Next epoch closes at ${new Date((close + epochSeconds) * 1000).toISOString()}`);
+    }
     const decision = selectEpoch(epoch, fleet, previous);
     selector.recordEpoch(decision);
     console.log(JSON.stringify(selector.latestEpoch(), null, 2));

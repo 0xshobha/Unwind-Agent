@@ -3,6 +3,23 @@ import type { EpochDecision } from "./contracts.ts";
 
 export const epochSeconds = 3 * 60 * 60;
 
+export function liveBalanceForClosedEpoch(input: unknown, account: string, close: number): bigint | undefined {
+  const item = input as {
+    account?: unknown; created_timestamp?: unknown; deleted?: unknown; balance?: { balance?: unknown };
+  } | null;
+  if (!item || item.account !== account || item.deleted !== false || typeof item.created_timestamp !== "string" ||
+      !/^\d{1,12}\.\d{9}$/.test(item.created_timestamp)) {
+    throw new Error(`Invalid Mirror Node account state for ${account}`);
+  }
+  const created = BigInt(item.created_timestamp.replace(".", ""));
+  if (created >= BigInt(close) * 1_000_000_000n) return;
+  const balance = item.balance?.balance;
+  if (typeof balance !== "number" || !Number.isSafeInteger(balance) || balance < 0) {
+    throw new Error(`Invalid Mirror Node balance for ${account}`);
+  }
+  return BigInt(balance);
+}
+
 export type AgentEconomics = {
   label: string;
   account: string;

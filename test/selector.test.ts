@@ -1,12 +1,23 @@
 import { birthFeeCap } from "../src/birth-policy.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { selectEpoch, type AgentEconomics } from "../src/selector.ts";
+import { liveBalanceForClosedEpoch, selectEpoch, type AgentEconomics } from "../src/selector.ts";
 
 const agents: AgentEconomics[] = [1, 2, 3].map((index) => ({
   label: `quant-${index}`, account: `0.0.${index}`, status: "active",
   price: 10n, minimumPrice: 5n, maximumPrice: 11n, balance: 30n, revenue: 0n, costs: 0n, externalOrders: 0,
 }));
+
+test("an account must exist before the epoch closes to enter the selector census", () => {
+  const account = "0.0.10";
+  const snapshot = { account, deleted: false, balance: { balance: 150 }, created_timestamp: "1796461199.999999999" };
+  const close = 1796461200;
+  assert.equal(liveBalanceForClosedEpoch(snapshot, account, close), 150n);
+  assert.equal(liveBalanceForClosedEpoch({ ...snapshot, created_timestamp: "1796461200.000000000" }, account, close), undefined);
+  assert.equal(liveBalanceForClosedEpoch({ ...snapshot, created_timestamp: "1796461201.000000000" }, account, close), undefined);
+  assert.throws(() => liveBalanceForClosedEpoch({ ...snapshot, deleted: true }, account, close), /invalid mirror node/i);
+  assert.throws(() => liveBalanceForClosedEpoch({ ...snapshot, created_timestamp: null }, account, close), /invalid mirror node/i);
+});
 
 test("selector waits for consecutive epochs and preserves a two-agent floor", () => {
   const first = selectEpoch(10, agents);
