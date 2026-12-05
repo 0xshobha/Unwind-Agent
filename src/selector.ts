@@ -1,3 +1,5 @@
+import type { EpochDecision } from "./contracts.ts";
+
 export const epochSeconds = 3 * 60 * 60;
 
 export type AgentEconomics = {
@@ -11,23 +13,6 @@ export type AgentEconomics = {
   costs: bigint;
   externalOrders: number;
   status: "active" | "paused";
-};
-
-export type EpochDecision = {
-  epoch: number;
-  accounts: {
-    account: string;
-    label: string;
-    action: "keep" | "pause";
-    census: "active" | "paused";
-    reason: string;
-    nextPriceTinybar: string;
-    revenueTinybar: string;
-    costTinybar: string;
-    balanceTinybar: string;
-    externalOrders: number;
-  }[];
-  childCandidate: { parent: string; priceTinybar: string; seedTinybar: string } | null;
 };
 
 export function selectEpoch(

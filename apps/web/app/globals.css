@@ -41,3 +41,5 @@ th { color: var(--muted); font-weight: 500; }
   .intro { padding-top: 2rem; }
   .field { flex-wrap: wrap; }
 }
+.panel > p:empty, .report-status:empty { display: none; }
+.panel table { margin-top: .7rem; }

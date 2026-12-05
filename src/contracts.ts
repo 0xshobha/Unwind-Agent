@@ -1,0 +1,48 @@
+export type TokenReport = {
+  tokenId: string;
+  name: string;
+  symbol: string;
+  type: string;
+  status: "active" | "deleted" | "paused";
+  restrictions: string[];
+  controls: { key: string; capability: string }[];
+  source: string;
+  observedAt: string;
+};
+
+export type Settlement = {
+  transaction: string;
+  from: string;
+  to: string;
+  amountTinybar: string;
+  kind: "revenue" | "cost";
+};
+
+export type LedgerEntry = Settlement & {
+  classification: "team" | "independent" | "unclassified";
+  consensusTimestamp: string | null;
+};
+
+export type LedgerSnapshot = {
+  externalRevenueTinybar: string;
+  externalCostTinybar: string;
+  unclassifiedCostTinybar: string;
+  entries: LedgerEntry[];
+};
+
+export type EpochDecision = {
+  epoch: number;
+  accounts: {
+    account: string;
+    label: string;
+    action: "keep" | "pause";
+    census: "active" | "paused";
+    reason: string;
+    nextPriceTinybar: string;
+    revenueTinybar: string;
+    costTinybar: string;
+    balanceTinybar: string;
+    externalOrders: number;
+  }[];
+  childCandidate: { parent: string; priceTinybar: string; seedTinybar: string } | null;
+};

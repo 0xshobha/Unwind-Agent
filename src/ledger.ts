@@ -1,4 +1,4 @@
-import type { EpochDecision } from "./selector.ts";
+import type { EpochDecision, LedgerEntry, LedgerSnapshot, Settlement } from "./contracts.ts";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -16,19 +16,6 @@ export function normalizeTransactionId(value: string): string {
   if (!match?.[1] || !isEntityId(match[1])) throw new Error("Invalid Hedera transaction ID");
   return `${match[1]}-${match[2] ?? match[4]}-${match[3] ?? match[5]}`;
 }
-
-export type Settlement = {
-  transaction: string;
-  from: string;
-  to: string;
-  amountTinybar: string;
-  kind: "revenue" | "cost";
-};
-
-type LedgerEntry = Settlement & {
-  classification: "team" | "independent" | "unclassified";
-  consensusTimestamp: string | null;
-};
 
 export function verifyTransfer(body: unknown, receipt: Settlement): string | undefined {
   if (!record(body) || !Array.isArray(body.transactions)) return;
@@ -188,7 +175,7 @@ export function openLedger(path: string, team: ReadonlySet<string>, independent:
         if (timestamp) mark.run(timestamp, receipt.transaction);
       }
     },
-    snapshot() {
+    snapshot(): LedgerSnapshot {
       let externalRevenue = 0n;
       let externalCost = 0n;
       let unclassifiedCost = 0n;

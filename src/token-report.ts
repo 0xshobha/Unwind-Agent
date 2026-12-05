@@ -1,3 +1,5 @@
+import type { TokenReport } from "./contracts.ts";
+
 const mirror = "https://testnet.mirrornode.hedera.com/api/v1";
 const entityId = /^(0|[1-9]\d{0,18})\.(0|[1-9]\d{0,18})\.(0|[1-9]\d{0,18})$/;
 
@@ -28,7 +30,7 @@ export class TokenReportError extends Error {
   }
 }
 
-export async function getTokenReport(tokenId: string, get = fetch) {
+export async function getTokenReport(tokenId: string, get = fetch): Promise<TokenReport> {
   if (!isEntityId(tokenId)) throw new TokenReportError(400, "Enter a Hedera token ID such as 0.0.1234");
 
   const source = `${mirror}/tokens/${tokenId}`;

@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+import { existsSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { HTTPFacilitatorClient, x402ResourceServer, type RoutesConfig } from "@x402/core/server";
 import { paymentMiddleware } from "@x402/express";
@@ -74,12 +76,25 @@ async function reconcile() {
 
 const app = express();
 app.disable("x-powered-by");
+
+const web = new URL("../apps/web/out/", import.meta.url);
+const scriptHashes = new Set<string>();
+for (const page of ["index.html", "404.html"]) {
+  const file = new URL(page, web);
+  if (!existsSync(file)) continue;
+  for (const [, script = ""] of readFileSync(file, "utf8").matchAll(/<script(?:\s[^>]*)?>([\s\S]*?)<\/script>/gi)) {
+    if (script) scriptHashes.add(`'sha256-${createHash("sha256").update(script).digest("base64")}'`);
+  }
+}
 app.use((_request, response, next) => {
-  response.set("Content-Security-Policy", "default-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'");
+  response.set("Content-Security-Policy", [
+    "default-src 'self'", "base-uri 'none'", "frame-ancestors 'none'", "form-action 'self'",
+    `script-src 'self' ${[...scriptHashes].join(" ")}`,
+  ].join("; "));
   response.set("X-Content-Type-Options", "nosniff");
   next();
 });
-app.use(express.static(fileURLToPath(new URL("../public/", import.meta.url))));
+app.use(express.static(fileURLToPath(web)));
 
 app.get("/health", (_request, response) => {
   response.json({
