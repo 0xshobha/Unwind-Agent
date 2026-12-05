@@ -70,15 +70,15 @@ test("HCS outbox only queues verified receipts and keeps the original transactio
   const hcsTx = "0.0.11@1796458581.908000387";
   try {
     ledger.record(receipt);
-    assert.equal(ledger.nextPublication(topic), undefined);
-    assert.equal(ledger.preparePublication(topic, receipt.transaction, hcsTx, Uint8Array.of(1)), false);
+    assert.equal(ledger.settlementPublications.next(topic), undefined);
+    assert.equal(ledger.settlementPublications.prepare(topic, receipt.transaction, hcsTx, Uint8Array.of(1)), false);
     await ledger.reconcile(async () => Response.json({ transactions: [mirror] }));
-    assert.equal(ledger.nextPublication(topic)?.transaction, null);
-    assert.equal(ledger.preparePublication(topic, receipt.transaction, hcsTx, Uint8Array.of(1)), true);
-    assert.equal(ledger.preparePublication(topic, receipt.transaction, "0.0.11@1796458582.908000387", Uint8Array.of(2)), false);
-    assert.deepEqual(ledger.nextPublication(topic)?.signed, Uint8Array.of(1));
-    assert.equal(ledger.completePublication(topic, receipt.transaction, hcsTx, "3"), true);
-    assert.equal(ledger.nextPublication(topic), undefined);
+    assert.equal(ledger.settlementPublications.next(topic)?.transaction, null);
+    assert.equal(ledger.settlementPublications.prepare(topic, receipt.transaction, hcsTx, Uint8Array.of(1)), true);
+    assert.equal(ledger.settlementPublications.prepare(topic, receipt.transaction, "0.0.11@1796458582.908000387", Uint8Array.of(2)), false);
+    assert.deepEqual(ledger.settlementPublications.next(topic)?.signed, Uint8Array.of(1));
+    assert.equal(ledger.settlementPublications.complete(topic, receipt.transaction, hcsTx, "3"), true);
+    assert.equal(ledger.settlementPublications.next(topic), undefined);
   } finally {
     ledger.close();
   }

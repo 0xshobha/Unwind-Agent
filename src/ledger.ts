@@ -88,6 +88,14 @@ export function openLedger(path: string, team: ReadonlySet<string>, independent:
       account TEXT UNIQUE,
       consensus_timestamp TEXT
     ) STRICT;
+    CREATE TABLE IF NOT EXISTS birth_publications (
+      topic TEXT NOT NULL,
+      birth TEXT NOT NULL REFERENCES fleet_births(tx),
+      tx TEXT NOT NULL,
+      signed_transaction BLOB NOT NULL,
+      sequence TEXT,
+      PRIMARY KEY (topic, birth)
+    ) STRICT;
     CREATE TABLE IF NOT EXISTS daily_budget (
       bucket TEXT NOT NULL,
       day TEXT NOT NULL,
@@ -108,23 +116,6 @@ export function openLedger(path: string, team: ReadonlySet<string>, independent:
     INSERT INTO daily_budget (bucket, day, used) VALUES (?, ?, ?)
     ON CONFLICT(bucket, day) DO UPDATE SET used = used + excluded.used
     WHERE used <= ? - excluded.used
-  `);
-
-  const nextPublication = db.prepare(`
-    SELECT s.*, p.tx AS publication_tx, p.signed_transaction
-    FROM settlements AS s
-    LEFT JOIN publications AS p ON p.settlement = s.tx AND p.topic = ?
-    WHERE s.consensus_timestamp IS NOT NULL AND p.sequence IS NULL
-    ORDER BY p.tx IS NULL, s.consensus_timestamp, s.tx
-    LIMIT 1
-  `);
-  const preparePublication = db.prepare(`
-    INSERT INTO publications (topic, settlement, tx, signed_transaction)
-    SELECT ?, tx, ?, ? FROM settlements WHERE tx = ? AND consensus_timestamp IS NOT NULL
-    ON CONFLICT(topic, settlement) DO NOTHING
-  `);
-  const completePublication = db.prepare(`
-    UPDATE publications SET sequence = ? WHERE topic = ? AND settlement = ? AND tx = ? AND sequence IS NULL
   `);
 
   const windowed = db.prepare(`
@@ -168,6 +159,47 @@ export function openLedger(path: string, team: ReadonlySet<string>, independent:
       transaction: row.tx as string, from, to, kind, amountTinybar: row.tinybar as string,
       classification: classify(from, to, kind),
       consensusTimestamp: row.consensus_timestamp as string | null,
+    };
+  }
+
+  function publicationQueue<Entry>(
+    table: "settlements" | "fleet_births",
+    outbox: "publications" | "birth_publications",
+    reference: "settlement" | "birth",
+    read: (row: Record<string, unknown>) => Entry,
+  ) {
+    const next = db.prepare(`
+      SELECT s.*, p.tx AS publication_tx, p.signed_transaction
+      FROM ${table} AS s
+      LEFT JOIN ${outbox} AS p ON p.${reference} = s.tx AND p.topic = ?
+      WHERE s.consensus_timestamp IS NOT NULL AND p.sequence IS NULL
+      ORDER BY p.tx IS NULL, s.consensus_timestamp, s.tx
+      LIMIT 1
+    `);
+    const prepare = db.prepare(`
+      INSERT INTO ${outbox} (topic, ${reference}, tx, signed_transaction)
+      SELECT ?, tx, ?, ? FROM ${table} WHERE tx = ? AND consensus_timestamp IS NOT NULL
+      ON CONFLICT(topic, ${reference}) DO NOTHING
+    `);
+    const complete = db.prepare(`
+      UPDATE ${outbox} SET sequence = ? WHERE topic = ? AND ${reference} = ? AND tx = ? AND sequence IS NULL
+    `);
+    return {
+      next(topic: string) {
+        const row = next.get(topic);
+        return row ? {
+          entry: read(row),
+          transaction: row.publication_tx as string | null,
+          signed: row.signed_transaction as Uint8Array | null,
+        } : undefined;
+      },
+      prepare(topic: string, source: string, transaction: string, signed: Uint8Array) {
+        return prepare.run(topic, normalizeTransactionId(transaction), signed, source).changes === 1;
+      },
+      complete(topic: string, source: string, transaction: string, sequence: string) {
+        if (!/^[1-9]\d*$/.test(sequence)) throw new Error("Invalid HCS sequence");
+        return complete.run(sequence, topic, source, normalizeTransactionId(transaction)).changes === 1;
+      },
     };
   }
 
@@ -247,22 +279,8 @@ export function openLedger(path: string, team: ReadonlySet<string>, independent:
         entries: all.all().map(entry),
       };
     },
-    nextPublication(topic: string) {
-      const row = nextPublication.get(topic);
-      if (!row) return;
-      return {
-        settlement: entry(row),
-        transaction: row.publication_tx as string | null,
-        signed: row.signed_transaction as Uint8Array | null,
-      };
-    },
-    preparePublication(topic: string, settlementId: string, transaction: string, signed: Uint8Array) {
-      return preparePublication.run(topic, normalizeTransactionId(transaction), signed, settlementId).changes === 1;
-    },
-    completePublication(topic: string, settlementId: string, transaction: string, sequence: string) {
-      if (!/^[1-9]\d*$/.test(sequence)) throw new Error("Invalid HCS sequence");
-      return completePublication.run(sequence, topic, settlementId, normalizeTransactionId(transaction)).changes === 1;
-    },
+    settlementPublications: publicationQueue("settlements", "publications", "settlement", entry),
+    birthPublications: publicationQueue("fleet_births", "birth_publications", "birth", birth),
     close() {
       db.close();
     },

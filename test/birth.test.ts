@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { Client, PrivateKey, TopicMessageSubmitTransaction, Transaction } from "@hiero-ledger/sdk";
 import { birthFeeCap, checkBirthFunding, readBirthEvidence } from "../src/birth-policy.ts";
 import type { EpochDecision } from "../src/contracts.ts";
 import { openLedger } from "../src/ledger.ts";
@@ -54,5 +55,47 @@ test("a prepared epoch birth persists one signed transaction and only exposes pu
     assert.equal(ledger.confirmBirth(epoch.epoch, plan.transaction, "0.0.75", timestamp), false);
   } finally {
     ledger.close();
+  }
+});
+
+test("HCS genealogy only publishes mirrored births and retries with the same signed bytes", () => {
+  const ledger = openLedger(":memory:", new Set(), new Set());
+  const topic = "0.0.90";
+  const hcsTx = "0.0.11@1796458581.908000387";
+  try {
+    ledger.recordEpoch(epoch);
+    ledger.prepareBirth(plan, Uint8Array.of(1));
+    const genealogy = ledger.birthPublications;
+    assert.equal(genealogy.next(topic), undefined);
+    assert.equal(genealogy.prepare(topic, plan.transaction, hcsTx, Uint8Array.of(2)), false);
+
+    ledger.confirmBirth(epoch.epoch, plan.transaction, account, timestamp);
+    assert.equal(genealogy.next(topic)?.entry.account, account);
+    assert.equal(genealogy.prepare(topic, plan.transaction, hcsTx, Uint8Array.of(2)), true);
+    assert.equal(genealogy.prepare(topic, plan.transaction, "0.0.11@1796458582.908000387", Uint8Array.of(3)), false);
+    assert.deepEqual(genealogy.next(topic)?.signed, Uint8Array.of(2));
+    assert.equal(genealogy.complete(topic, plan.transaction, hcsTx, "5"), true);
+    assert.equal(genealogy.next(topic), undefined);
+    assert.equal(ledger.settlementPublications.next(topic), undefined);
+  } finally {
+    ledger.close();
+  }
+});
+
+
+test("signed HCS genealogy preserves the exact topic and public message across restart", async () => {
+  const key = PrivateKey.generateECDSA();
+  const client = Client.forTestnet().setOperator("0.0.11", key);
+  const message = JSON.stringify({ v: 1, event: "BIRTH", ...plan, account, consensusTimestamp: timestamp });
+  try {
+    const signed = await new TopicMessageSubmitTransaction()
+      .setTopicId("0.0.90").setMessage(message).setMaxChunks(1).freezeWith(client).sign(key);
+    const recovered = Transaction.fromBytes(signed.toBytes());
+    assert.ok(recovered instanceof TopicMessageSubmitTransaction);
+    assert.equal(recovered.topicId?.toString(), "0.0.90");
+    assert.equal(Buffer.from(recovered.message!).toString("utf8"), message);
+    assert.ok(key.publicKey.verifyTransaction(recovered));
+  } finally {
+    client.close();
   }
 });
