@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { runEpochCycle } from "../src/epoch-worker.ts";
+import { publishLifecycle, runEpochCycle } from "../src/epoch-worker.ts";
 import { openLedger } from "../src/ledger.ts";
 import { epochSeconds } from "../src/selector.ts";
 
@@ -59,4 +59,37 @@ test("the worker retries an older epoch publication while the newly closed epoch
   } finally {
     state.close();
   }
+});
+
+test("the worker publishes verified lifecycle records and continues to retirements if birth publication stalls", async () => {
+  const state = openLedger(":memory:", new Set(), new Set());
+  const topic = "0.0.20";
+  const called: string[] = [];
+  const birthTx = "0.0.21-1796462050-320372104";
+  const retirementTx = "0.0.24-1796462050-320372104";
+  const timestamp = "1796462052.320372104";
+  const hcsTx = "0.0.21-1796462060-320372104";
+  async function publish(kind: "birth" | "retirement") {
+    called.push(kind);
+    if (kind === "birth") throw new Error("Waiting for Mirror Node");
+    assert.equal(state.retirementPublications.prepare(topic, retirementTx, hcsTx, Uint8Array.of(1)), true);
+    assert.equal(state.retirementPublications.complete(topic, retirementTx, hcsTx, "7"), true);
+  }
+  try {
+    state.recordEpoch({ epoch: 5, accounts: [], childCandidate: null });
+    state.prepareBirth({
+      epoch: 5, transaction: birthTx, label: "quant-new", parent: "0.0.21",
+      wallet: "0x1111111111111111111111111111111111111111", priceTinybar: "4500000", seedTinybar: "400000000",
+    }, Uint8Array.of(2));
+    await publishLifecycle(state, topic, publish);
+    assert.deepEqual(called, []);
+    state.confirmBirth(5, birthTx, "0.0.23", timestamp);
+    state.recordRetirement({
+      epoch: 5, transaction: retirementTx, account: "0.0.24", label: "quant-old", treasury: "0.0.25",
+      consensusTimestamp: timestamp, sweptTinybar: "790000",
+    });
+    await assert.rejects(publishLifecycle(state, topic, publish), /Waiting for Mirror Node/);
+    assert.deepEqual(called, ["birth", "retirement"]);
+    assert.equal(state.retirements(topic)[0]?.publication?.sequence, "7");
+  } finally { state.close(); }
 });

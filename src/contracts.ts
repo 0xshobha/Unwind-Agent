@@ -76,12 +76,14 @@ export type FleetRetirement = {
   sweptTinybar: string;
 };
 
+export type FleetPublication = { topic: string; sequence: string };
+
 export type FleetSnapshot = {
   decision: EpochDecision | null;
-  epochs: { decision: EpochDecision; publication: { topic: string; sequence: string } | null }[];
-  births: FleetBirth[];
-  retirements: FleetRetirement[];
-  epochPublication: { topic: string; sequence: string } | null;
+  epochs: { decision: EpochDecision; publication: FleetPublication | null }[];
+  births: (FleetBirth & { publication: FleetPublication | null })[];
+  retirements: (FleetRetirement & { publication: FleetPublication | null })[];
+  epochPublication: FleetPublication | null;
 };
 
 export type TreasurySettlement = {

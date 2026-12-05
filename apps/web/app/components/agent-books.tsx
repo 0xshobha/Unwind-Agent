@@ -2,13 +2,20 @@
 
 import { useEffect, useState } from "react";
 import type { ControlStatus } from "../../../../src/control-topic";
-import type { FleetSnapshot, LedgerSnapshot } from "../../../../src/contracts";
+import type { FleetPublication, FleetSnapshot, LedgerSnapshot } from "../../../../src/contracts";
 import { hbar, request } from "./api";
 
 type Result = {
   ledger: LedgerSnapshot | null;
   fleet: FleetSnapshot | null;
 };
+
+function GenealogyMessage({ publication }: { publication: FleetPublication | null }) {
+  if (!publication) return "Awaiting publication";
+  const { topic, sequence } = publication;
+  return <a href={`https://testnet.mirrornode.hedera.com/api/v1/topics/${encodeURIComponent(topic)}/messages/${encodeURIComponent(sequence)}`}
+    target="_blank" rel="noopener noreferrer">Message #{sequence}</a>;
+}
 
 export function AgentBooks({ transaction }: { transaction?: string }) {
   const [result, setResult] = useState<Result | null>(null);
@@ -185,10 +192,7 @@ export function AgentBooks({ transaction }: { transaction?: string }) {
                 <tr key={epoch.epoch}>
                   <td><a href={`/api/fleet/epochs/${epoch.epoch}`}>{epoch.epoch}</a></td>
                   <td>{epoch.accounts.map((agent) => `${agent.label} · ${agent.action === "pause" ? "Pause" : "Continue"}`).join(", ")}</td>
-                  <td>{receipt ? (
-                    <a href={`https://testnet.mirrornode.hedera.com/api/v1/topics/${encodeURIComponent(receipt.topic)}/messages/${encodeURIComponent(receipt.sequence)}`}
-                      target="_blank" rel="noopener noreferrer">Message #{receipt.sequence}</a>
-                  ) : "Awaiting publication"}</td>
+                  <td><GenealogyMessage publication={receipt} /></td>
                 </tr>
               ))}</tbody>
             </table>
@@ -198,7 +202,7 @@ export function AgentBooks({ transaction }: { transaction?: string }) {
           <div className="scroll">
             <table>
               <caption>Parent-funded births</caption>
-              <thead><tr><th scope="col">Child</th><th scope="col">Parent</th><th scope="col">Seed</th><th scope="col">Status</th></tr></thead>
+              <thead><tr><th scope="col">Child</th><th scope="col">Parent</th><th scope="col">Seed</th><th scope="col">Status</th><th scope="col">HCS</th></tr></thead>
               <tbody>{births.map((birth) => (
                 <tr key={birth.epoch}>
                   <td>{birth.label}</td>
@@ -208,6 +212,7 @@ export function AgentBooks({ transaction }: { transaction?: string }) {
                     <a href={`https://hashscan.io/testnet/transaction/${encodeURIComponent(birth.consensusTimestamp)}`}
                       target="_blank" rel="noopener noreferrer">{birth.account}</a>
                   ) : "Pending Mirror Node"}</td>
+                  <td>{birth.account ? <GenealogyMessage publication={birth.publication} /> : "After confirmation"}</td>
                 </tr>
               ))}</tbody>
             </table>
@@ -217,7 +222,7 @@ export function AgentBooks({ transaction }: { transaction?: string }) {
           <div className="scroll">
             <table>
               <caption>Verified retirements</caption>
-              <thead><tr><th scope="col">Agent</th><th scope="col">Epoch</th><th scope="col">Treasury</th><th scope="col">Balance transferred</th><th scope="col">Transaction</th></tr></thead>
+              <thead><tr><th scope="col">Agent</th><th scope="col">Epoch</th><th scope="col">Treasury</th><th scope="col">Balance transferred</th><th scope="col">Transaction</th><th scope="col">HCS</th></tr></thead>
               <tbody>{retirements.map((retirement) => (
                 <tr key={retirement.account}>
                   <td>{retirement.label}</td>
@@ -226,6 +231,7 @@ export function AgentBooks({ transaction }: { transaction?: string }) {
                   <td>{hbar(retirement.sweptTinybar)}</td>
                   <td><a href={`https://hashscan.io/testnet/transaction/${encodeURIComponent(retirement.consensusTimestamp)}`}
                     target="_blank" rel="noopener noreferrer">{retirement.transaction}</a></td>
+                  <td><GenealogyMessage publication={retirement.publication} /></td>
                 </tr>
               ))}</tbody>
             </table>

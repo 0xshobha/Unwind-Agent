@@ -49,9 +49,11 @@ test("a prepared epoch birth persists one signed transaction and only exposes pu
     assert.equal(ledger.prepareBirth(plan, Uint8Array.of(1)), true);
     assert.equal(ledger.prepareBirth({ ...plan, label: "quant-d" }, Uint8Array.of(2)), false);
     assert.deepEqual(ledger.birth(epoch.epoch)?.signed, Uint8Array.of(1));
+    assert.deepEqual(ledger.pendingBirths(), [{ ...plan, account: null, consensusTimestamp: null }]);
     assert.equal(ledger.confirmBirth(epoch.epoch, "0.0.71-1796458562-908000387", account, timestamp), false);
     assert.equal(ledger.confirmBirth(epoch.epoch, plan.transaction, account, timestamp), true);
-    assert.deepEqual(ledger.births(), [{ ...plan, account, consensusTimestamp: timestamp }]);
+    assert.deepEqual(ledger.births(), [{ ...plan, account, consensusTimestamp: timestamp, publication: null }]);
+    assert.deepEqual(ledger.pendingBirths(), []);
     assert.equal(ledger.confirmBirth(epoch.epoch, plan.transaction, "0.0.75", timestamp), false);
   } finally {
     ledger.close();
@@ -75,6 +77,8 @@ test("HCS genealogy only publishes mirrored births and retries with the same sig
     assert.equal(genealogy.prepare(topic, plan.transaction, "0.0.11@1796458582.908000387", Uint8Array.of(3)), false);
     assert.deepEqual(genealogy.next(topic)?.signed, Uint8Array.of(2));
     assert.equal(genealogy.complete(topic, plan.transaction, hcsTx, "5"), true);
+    assert.deepEqual(ledger.births(topic)[0]?.publication, { topic, sequence: "5" });
+    assert.equal(ledger.births("0.0.91")[0]?.publication, null);
     assert.equal(genealogy.next(topic), undefined);
     assert.equal(ledger.settlementPublications.next(topic), undefined);
   } finally {

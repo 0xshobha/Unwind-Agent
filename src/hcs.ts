@@ -22,7 +22,7 @@ async function publish() {
     throw new Error("Usage: pnpm publish:hcs [settlement|birth|retirement|epoch|treasury|market]");
   }
   const topic = entity(kind === "settlement" ? "CLADE_HCS_TOPIC" : kind === "treasury" || kind === "market" ? "CLADE_TREASURY_AUDIT_TOPIC" : "CLADE_GENEALOGY_TOPIC");
-  const independentlyIndexed = kind === "epoch" || kind === "treasury" || kind === "market";
+  const independentlyIndexed = kind !== "settlement";
   const account = entity("CLADE_HCS_OPERATOR");
   const feeTinybar = setting("CLADE_HCS_MAX_FEE_TINYBAR");
   if (!/^[1-9]\d{0,9}$/.test(feeTinybar)) throw new Error("Set a positive HCS fee cap in tinybars");

@@ -193,7 +193,7 @@ export async function createCladeService(env: NodeJS.ProcessEnv, dependencies: {
     response.set("Cache-Control", "no-store");
     const decision = selector.latestEpoch() ?? null;
     response.json({
-      decision, epochs: selector.epochs(genealogyTopic), births: selector.births(), retirements: selector.retirements(),
+      decision, epochs: selector.epochs(genealogyTopic), births: selector.births(genealogyTopic), retirements: selector.retirements(genealogyTopic),
       epochPublication: decision && genealogyTopic ? selector.epochPublication(decision.epoch, genealogyTopic) : null,
     } satisfies FleetSnapshot);
   });

@@ -2,7 +2,7 @@ import type { EpochDecision, FleetBirth, FleetRetirement, LedgerEntry, LedgerSna
 import { createHash } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
-import { DatabaseSync } from "node:sqlite";
+import { DatabaseSync, type StatementSync } from "node:sqlite";
 import type { Forecast } from "./forecast.ts";
 import { isEntityId } from "./token-report.ts";
 
@@ -286,12 +286,15 @@ export function openLedger(path: string, team: ReadonlySet<string>, independent:
 
   const epochById = db.prepare("SELECT decision FROM selector_epochs WHERE epoch = ?");
   const epochPublication = db.prepare("SELECT sequence FROM epoch_publications WHERE epoch = ? AND topic = ? AND sequence IS NOT NULL");
+  const birthPublication = db.prepare("SELECT sequence FROM birth_publications WHERE birth = ? AND topic = ? AND sequence IS NOT NULL");
+  const retirementPublication = db.prepare("SELECT sequence FROM retirement_publications WHERE retirement = ? AND topic = ? AND sequence IS NOT NULL");
 
-  function publishedEpoch(epoch: number, topic?: string) {
+  function confirmedPublication(query: StatementSync, reference: number | string, topic?: string) {
     if (!topic) return null;
-    const row = epochPublication.get(epoch, topic);
+    const row = query.get(reference, topic);
     return row ? { topic, sequence: row.sequence as string } : null;
   }
+  const publishedEpoch = (epoch: number, topic?: string) => confirmedPublication(epochPublication, epoch, topic);
 
   function epochJson(id: number): string | undefined {
     return epochById.get(id)?.decision as string | undefined;
@@ -303,6 +306,7 @@ export function openLedger(path: string, team: ReadonlySet<string>, independent:
   `);
   const getBirth = db.prepare("SELECT * FROM fleet_births WHERE epoch = ?");
   const listBirths = db.prepare("SELECT * FROM fleet_births ORDER BY epoch DESC LIMIT 30");
+  const pendingBirths = db.prepare("SELECT * FROM fleet_births WHERE account IS NULL ORDER BY epoch DESC LIMIT 10");
   const confirmBirth = db.prepare(`
     UPDATE fleet_births SET account = ?, consensus_timestamp = ?
     WHERE epoch = ? AND tx = ? AND account IS NULL
@@ -579,8 +583,13 @@ export function openLedger(path: string, team: ReadonlySet<string>, independent:
       const row = getBirth.get(id);
       return row ? { ...birth(row), signed: row.signed as Uint8Array } : undefined;
     },
-    births() {
-      return listBirths.all().map(birth);
+    births(topic?: string) {
+      return listBirths.all().map(birth).map((item) => ({
+        ...item, publication: confirmedPublication(birthPublication, item.transaction, topic),
+      }));
+    },
+    pendingBirths() {
+      return pendingBirths.all().map(birth);
     },
     prepareBirth(item: Omit<FleetBirth, "account" | "consensusTimestamp">, signed: Uint8Array) {
       return addBirth.run(item.epoch, item.label, item.parent, item.wallet, item.seedTinybar, item.priceTinybar,
@@ -593,8 +602,10 @@ export function openLedger(path: string, team: ReadonlySet<string>, independent:
     retiredAccounts() {
       return retiredAccounts.all().map((row) => ({ label: row.label as string, account: row.account as string }));
     },
-    retirements() {
-      return retirements.all().map(retirement);
+    retirements(topic?: string) {
+      return retirements.all().map(retirement).map((item) => ({
+        ...item, publication: confirmedPublication(retirementPublication, item.transaction, topic),
+      }));
     },
     retirement(account: string) {
       const row = getRetirement.get(account);

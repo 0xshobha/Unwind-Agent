@@ -6,6 +6,17 @@ import { epochSeconds } from "./selector.ts";
 
 const execute = promisify(execFile);
 type EpochStore = Pick<ReturnType<typeof openLedger>, "epoch" | "epochPublications" | "reserveBudget">;
+type LifecycleStore = Pick<ReturnType<typeof openLedger>, "birthPublications" | "retirementPublications">;
+
+export async function publishLifecycle(
+  state: LifecycleStore, topic: string, publish: (kind: "birth" | "retirement") => Promise<void>,
+) {
+  try {
+    if (state.birthPublications.next(topic)) await publish("birth");
+  } finally {
+    if (state.retirementPublications.next(topic)) await publish("retirement");
+  }
+}
 
 export async function runEpochCycle(state: EpochStore, fleet: string, environment: NodeJS.ProcessEnv,
   command: (script: string, args: string[]) => Promise<void>, now = new Date(), spendingAllowed = () => true) {
@@ -59,6 +70,16 @@ export function startEpochWorker(fleet: string, selectorPath: string, environmen
   function tick() {
     running ??= runEpochCycle(state, fleet, environment, command, new Date(), spendingAllowed)
       .catch((error: unknown) => logFailure("epoch cycle", error))
+      .then(async () => {
+        if (state.pendingBirths().length) await command("./birth.js", ["--reconcile"]);
+      })
+      .catch((error: unknown) => logFailure("birth reconciliation", error))
+      .then(async () => {
+        if (environment.CLADE_GENEALOGY_TOPIC) {
+          await publishLifecycle(state, environment.CLADE_GENEALOGY_TOPIC, (kind) => command("./hcs.js", [kind]));
+        }
+      })
+      .catch((error: unknown) => logFailure("fleet genealogy", error))
       .then(async () => {
         if (!environment.CLADE_ENS_PRICE_DELEGATES) return;
         await command("./ens-price.js", spendingAllowed?.() === false ? ["--auto", "--observe"] : ["--auto"]);

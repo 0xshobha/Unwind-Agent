@@ -42,6 +42,11 @@ test("agents enforce one epoch from a shared selector while retaining separate p
       sweptTinybar: "1000000",
     };
     selector.recordRetirement(retirement);
+    const lifecycleTopic = "0.0.20";
+    const lifecycleTx = "0.0.21-1796462051-320372104";
+    const retirementQueue = selector.retirementPublications;
+    assert.equal(retirementQueue.prepare(lifecycleTopic, retirement.transaction, lifecycleTx, Uint8Array.of(1)), true);
+    assert.equal(retirementQueue.complete(lifecycleTopic, retirement.transaction, lifecycleTx, "6"), true);
     for (const [account, expected] of [["0.0.11", 402], ["0.0.12", 503], ["0.0.13", 402], ["0.0.14", 410]] as const) {
       const inference = account === "0.0.13";
       const service = await createCladeService({
@@ -110,7 +115,9 @@ test("agents enforce one epoch from a shared selector while retaining separate p
         if (expected === 410) {
           const fleet = await fetch(`http://127.0.0.1:${address.port}/api/fleet`);
           assert.equal(fleet.status, 200);
-          assert.deepEqual((await fleet.json()).retirements, [retirement]);
+          assert.deepEqual((await fleet.json()).retirements, [
+            { ...retirement, publication: { topic: lifecycleTopic, sequence: "6" } },
+          ]);
         }
       } finally {
         await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));

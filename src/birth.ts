@@ -1,6 +1,7 @@
 import { AccountCreateTransaction, Client, Hbar, PrivateKey, PublicKey, Transaction } from "@hiero-ledger/sdk";
 import { birthFeeCap, checkBirthFunding, readBirthEvidence } from "./birth-policy.ts";
 import type { FleetBirth } from "./contracts.ts";
+import { isAdditionalQuantLabel } from "./fleet-config.ts";
 import { normalizeTransactionId, openLedger } from "./ledger.ts";
 
 const mirror = "https://testnet.mirrornode.hedera.com/api/v1";
@@ -24,8 +25,32 @@ async function parentBalance(parent: string, parentWallet: string) {
   return BigInt(balance);
 }
 
+async function reconcileBirth(ledger: ReturnType<typeof openLedger>, record: FleetBirth) {
+  const body = await mirrorRead(`transactions/${record.transaction}`);
+  if (!body) return false;
+  const proof = readBirthEvidence(body, record);
+  if (!proof) throw new Error("Indexed transaction did not prove this parent-funded account creation");
+  const account = await mirrorRead(`accounts/${proof.account}`);
+  if (!account) throw new Error("Account has not been indexed yet. Rerun to reconcile.");
+  if (account.account !== proof.account || account.evm_address?.toLowerCase() !== record.wallet) {
+    throw new Error("Indexed child wallet differs from the approved public key");
+  }
+  ledger.confirmBirth(record.epoch, record.transaction, proof.account, proof.timestamp);
+  return true;
+}
+
 async function execute() {
   const [epochInput, label, keyInput, option] = process.argv.slice(2);
+  const ledgerPath = process.env.CLADE_SELECTOR_PATH ?? process.env.CLADE_LEDGER_PATH ?? "data/ledger.sqlite";
+  if (epochInput === "--reconcile" && !label) {
+    const ledger = openLedger(ledgerPath, new Set(), new Set());
+    try {
+      const pending = ledger.pendingBirths();
+      const results = await Promise.allSettled(pending.map((entry) => reconcileBirth(ledger, entry)));
+      if (results.some((result) => result.status === "rejected")) throw new Error("One or more birth records need Mirror Node reconciliation");
+    } finally { ledger.close(); }
+    return;
+  }
   const epoch = Number(epochInput);
   if (!epochInput || !/^[1-9]\d*$/.test(epochInput) || !Number.isSafeInteger(epoch) ||
       !label || !/^[a-z][a-z0-9-]{1,29}$/.test(label) || !keyInput ||
@@ -34,23 +59,11 @@ async function execute() {
   }
   const childKey = PublicKey.fromStringECDSA(keyInput);
   const childWallet = wallet(childKey);
-  const ledger = openLedger(process.env.CLADE_SELECTOR_PATH ?? process.env.CLADE_LEDGER_PATH ?? "data/ledger.sqlite", new Set(), new Set());
+  const ledger = openLedger(ledgerPath, new Set(), new Set());
 
   function report(item: FleetBirth) {
     const { epoch, label, parent, wallet, seedTinybar, priceTinybar, transaction, account, consensusTimestamp } = item;
     console.log(JSON.stringify({ epoch, label, parent, wallet, seedTinybar, priceTinybar, transaction, account, consensusTimestamp }));
-  }
-
-  async function reconcile(record: FleetBirth) {
-    const body = await mirrorRead(`transactions/${record.transaction}`);
-    if (!body) return false;
-    const proof = readBirthEvidence(body, record);
-    if (!proof) throw new Error("Indexed transaction did not prove this parent-funded account creation");
-    const account = await mirrorRead(`accounts/${proof.account}`);
-    if (!account) throw new Error("Account has not been indexed yet. Rerun to reconcile.");
-    if (account.account !== proof.account || account.evm_address?.toLowerCase() !== record.wallet) throw new Error("Indexed child wallet differs from the approved public key");
-    ledger.confirmBirth(epoch, record.transaction, proof.account, proof.timestamp);
-    return true;
   }
 
   let client: Client | undefined;
@@ -59,10 +72,11 @@ async function execute() {
     const candidate = decision?.childCandidate;
     if (!decision || !candidate) throw new Error("The requested selector epoch has no child proposal");
     let stored = ledger.birth(epoch);
+    if (!stored && !isAdditionalQuantLabel(label)) throw new Error("Use a new quant- label supported by the hosted fleet");
     if (stored && (stored.label !== label || stored.wallet !== childWallet || stored.parent !== candidate.parent)) {
       throw new Error("This epoch already has a birth assigned to another child");
     }
-    if (stored && (stored.account || await reconcile(stored))) {
+    if (stored && (stored.account || await reconcileBirth(ledger, stored))) {
       report(ledger.birth(epoch)!);
       return;
     }
@@ -103,7 +117,7 @@ async function execute() {
     }
 
     if (!stored || stored.wallet !== childWallet || stored.label !== label) throw new Error("Birth changed while preparing; inspect the stored operation");
-    if (!stored.account && !await reconcile(stored)) {
+    if (!stored.account && !await reconcileBirth(ledger, stored)) {
       const transaction = Transaction.fromBytes(stored.signed);
       if (!(transaction instanceof AccountCreateTransaction) || !transaction.transactionId ||
           normalizeTransactionId(transaction.transactionId.toString()) !== stored.transaction) {
@@ -113,7 +127,7 @@ async function execute() {
       const response = await transaction.execute(client);
       console.log(JSON.stringify({ transaction: stored.transaction, state: "submitted" }));
       await response.getReceipt(client);
-      await reconcile(stored);
+      await reconcileBirth(ledger, stored);
     }
     report(ledger.birth(epoch)!);
   } finally {

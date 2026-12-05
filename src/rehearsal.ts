@@ -4,7 +4,7 @@ import { isAbsolute, join, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { PrivateKey } from "@hiero-ledger/sdk";
 import { createCladeService } from "./app.ts";
-import { additionalQuants } from "./fleet-config.ts";
+import { additionalQuants, isAdditionalQuantLabel } from "./fleet-config.ts";
 import { openLedger, parseAccountList, type LedgerEntries } from "./ledger.ts";
 import { startEpochWorker } from "./epoch-worker.ts";
 import { ensPriceDelegates } from "./ens-price.ts";
@@ -139,7 +139,7 @@ async function run() {
       const independent = parseAccountList(process.env.CLADE_INDEPENDENT_ACCOUNTS);
       for (const label of retiredLabels) {
         const file = `${label}.sqlite`;
-        if (!/^quant-[a-z0-9][a-z0-9-]{0,23}$/.test(label) || !files.has(file)) continue;
+        if (!isAdditionalQuantLabel(label) || !files.has(file)) continue;
         const archive = openLedger(join(directory, file), team, independent);
         fleetLedgers.push(archive.reportEntries);
         close.push(async () => archive.close());

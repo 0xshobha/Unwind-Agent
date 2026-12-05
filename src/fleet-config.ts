@@ -2,6 +2,10 @@ import { isEntityId } from "./token-report.ts";
 
 export type HostedQuant = { label: string; account: string; privateKey: string; priceTinybar: string };
 
+export function isAdditionalQuantLabel(label: string) {
+  return /^quant-[a-z0-9][a-z0-9-]{0,23}$/.test(label);
+}
+
 export function additionalQuants(raw: string | undefined, reservedAccounts: Set<string>): HostedQuant[] {
   if (!raw) return [];
   let input: unknown;
@@ -13,7 +17,7 @@ export function additionalQuants(raw: string | undefined, reservedAccounts: Set<
     if (!row || typeof row !== "object") throw new Error("Invalid additional Quant");
     const { account, label, privateKey, priceTinybar = "5000000" } = row as Record<string, unknown>;
     if (typeof account !== "string" || !isEntityId(account) || account === "0.0.0" || accounts.has(account) ||
-        typeof label !== "string" || !/^quant-[a-z0-9][a-z0-9-]{0,23}$/.test(label) || labels.has(label) ||
+        typeof label !== "string" || !isAdditionalQuantLabel(label) || labels.has(label) ||
         typeof privateKey !== "string" || !privateKey || typeof priceTinybar !== "string" ||
         !/^[1-9]\d{0,8}$/.test(priceTinybar) || BigInt(priceTinybar) < 4_500_000n || BigInt(priceTinybar) > 20_000_000n) {
       throw new Error("Invalid or duplicate Quant route, account, signing key, or initial price");
