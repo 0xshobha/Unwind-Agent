@@ -70,6 +70,16 @@ Run two service instances with separate Hedera testnet accounts and ledger paths
 
 Forge can also use a separately running local model. Start a compatible `llama-server` bound to `127.0.0.1` with a model such as Qwen2.5-0.5B-Instruct, then set `CLADE_LLM_ENDPOINT=http://127.0.0.1:8080/v1/chat/completions` and `CLADE_LLM_MODEL` to the server's model ID or alias. The local request uses schema-constrained output and sends no cloud API key. The Hedera testnet x402 payment from Quant to Forge still applies. [llama.cpp server](https://github.com/ggml-org/llama.cpp/blob/master/tools/server/README.md) · [Qwen model](https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF)
 
+For the local two-agent rehearsal, use the private setup directory from bootstrap. If it lacks `bootstrap-result.json`, save the successful `pnpm --silent bootstrap <absolute-setup-directory> --send` output to that file. After `pnpm build`, start both agents with one command. The launcher uses the bootstrapped Quant key, binds both HTTP services to loopback, and shares the selector database while retaining separate payment ledgers. The dashboard and paid decision are at port 4021 and Forge is at 4022. `CLADE_REHEARSAL_PORT` overrides the first port. The default daily budget is three attempts with a 0.01 HBAR cap per inference request.
+
+```bash
+CLADE_LLM_ENDPOINT=http://127.0.0.1:8080/v1/chat/completions \
+  CLADE_LLM_MODEL=clade-qwen-local \
+  pnpm rehearsal <absolute-setup-directory>
+```
+
+With the service running, the separate buyer process signs the purchase. The caller can confirm the quote with an unsigned request before using the buyer key. Set `BUYER_ACCOUNT_ID`, `BUYER_PRIVATE_KEY`, `BUYER_EXPECTED_RECIPIENT`, and `BUYER_MAX_PRICE_TINYBAR` in the buyer process as described above.
+
 ```bash
 pnpm buy http://127.0.0.1:4021/a/quant/decide 0.0.1183558
 ```

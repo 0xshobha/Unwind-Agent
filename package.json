@@ -24,6 +24,7 @@
     "governance:approve": "node --experimental-strip-types src/governance.ts --approve",
     "treasury": "node --experimental-strip-types src/treasury.ts",
     "bootstrap": "node --experimental-strip-types src/bootstrap.ts",
+    "rehearsal": "node dist/rehearsal.js",
     "birth": "node --experimental-strip-types src/birth.ts",
     "retire": "node --experimental-strip-types src/retire.ts"
   },
