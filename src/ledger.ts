@@ -70,6 +70,12 @@ export function openLedger(path: string, team: ReadonlySet<string>, independent:
       consensus_timestamp TEXT,
       attempted_at INTEGER NOT NULL DEFAULT 0
     ) STRICT;
+    CREATE TABLE IF NOT EXISTS daily_budget (
+      bucket TEXT NOT NULL,
+      day TEXT NOT NULL,
+      used INTEGER NOT NULL,
+      PRIMARY KEY (bucket, day)
+    ) STRICT;
   `);
 
   const getOne = db.prepare("SELECT * FROM settlements WHERE tx = ?");
@@ -79,6 +85,12 @@ export function openLedger(path: string, team: ReadonlySet<string>, independent:
   const pending = db.prepare("SELECT * FROM settlements WHERE consensus_timestamp IS NULL ORDER BY attempted_at LIMIT 10");
   const all = db.prepare("SELECT * FROM settlements ORDER BY consensus_timestamp DESC, tx LIMIT 100");
   const totals = db.prepare("SELECT sender, recipient, tinybar, kind FROM settlements WHERE consensus_timestamp IS NOT NULL");
+
+  const reserve = db.prepare(`
+    INSERT INTO daily_budget (bucket, day, used) VALUES (?, ?, ?)
+    ON CONFLICT(bucket, day) DO UPDATE SET used = used + excluded.used
+    WHERE used <= ? - excluded.used
+  `);
 
   function classify(from: string, to: string, kind: Settlement["kind"]): LedgerEntry["classification"] {
     const counterparty = kind === "revenue" ? from : to;
@@ -97,6 +109,10 @@ export function openLedger(path: string, team: ReadonlySet<string>, independent:
   }
 
   return {
+    reserveBudget(bucket: string, units: bigint, limit: bigint, now = new Date()) {
+      if (units <= 0n || units > limit || limit > 1_000_000_000_000_000_000n) return false;
+      return reserve.run(bucket, now.toISOString().slice(0, 10), units, limit).changes === 1;
+    },
     record(settlement: Settlement) {
       const tx = normalizeTransactionId(settlement.transaction);
       const { from, to, amountTinybar, kind } = settlement;

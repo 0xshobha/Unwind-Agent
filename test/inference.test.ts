@@ -1,0 +1,34 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { createInference, parseFacts, parseSignal } from "../src/inference.ts";
+import { openLedger } from "../src/ledger.ts";
+
+test("Forge bounds input and accepts only a structured review signal", async () => {
+  const facts = parseFacts({ tokenId: "0.0.1183558", status: "active", restrictions: [], controls: ["Admin key"] });
+  const infer = createInference(new URL("https://example.invalid/v1/chat/completions"), "local-test", "fixture", async (_url, init) => {
+    const body = JSON.parse(String(init?.body));
+    assert.equal(body.messages[0].role, "system");
+    assert.deepEqual(JSON.parse(body.messages[1].content), facts);
+    assert.equal(init?.redirect, "error");
+    return Response.json({ choices: [{ message: { content: '{"signal":"REVIEW","rationale":"Admin control exists."}' } }] });
+  });
+  assert.deepEqual(await infer(facts), { signal: "REVIEW", rationale: "Admin control exists." });
+  assert.throws(() => parseFacts({ ...facts, status: "safe" }));
+  assert.throws(() => parseFacts({ ...facts, controls: Array(13).fill("test") }));
+  assert.throws(() => parseSignal({ signal: "BUY", rationale: "not supported" }));
+});
+
+test("daily spending reservations apply atomically and reset by UTC day", () => {
+  const ledger = openLedger(":memory:", new Set(), new Set());
+  try {
+    const dayOne = new Date("2026-12-05T23:59:00Z");
+    const dayTwo = new Date("2026-12-06T00:00:00Z");
+    assert.equal(ledger.reserveBudget("quant", 2n, 5n, dayOne), true);
+    assert.equal(ledger.reserveBudget("quant", 3n, 5n, dayOne), true);
+    assert.equal(ledger.reserveBudget("quant", 1n, 5n, dayOne), false);
+    assert.equal(ledger.reserveBudget("forge", 1n, 5n, dayOne), true);
+    assert.equal(ledger.reserveBudget("quant", 1n, 5n, dayTwo), true);
+  } finally {
+    ledger.close();
+  }
+});

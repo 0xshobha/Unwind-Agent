@@ -2,7 +2,7 @@
 
 ## Local build
 
-The current implementation serves Hedera testnet token-control reports using live Mirror Node data. Reports identify token controls such as pause, freeze, and supply keys and include the source URL. The architecture below describes the broader Clade proposal. Its account fleet, paid inference, HCS publication, selector, treasury, ENS, and governance are still planned.
+The current implementation serves Hedera testnet token-control reports using live Mirror Node data. Reports identify token controls such as pause, freeze, and supply keys and include the source URL. The architecture below describes the broader Clade proposal. Its account fleet, HCS publication, selector, treasury, ENS, and governance are still planned.
 
 Requires Node 22 and pnpm 10.34.5.
 
@@ -31,6 +31,16 @@ The buyer pins the recipient, network, asset, and maximum spend before signing. 
 ### Settlement ledger
 
 Open `GET /api/ledger` for the SQLite-backed settlement ledger. `CLADE_LEDGER_PATH` defaults to `data/ledger.sqlite`. Each successful x402 receipt starts pending and is verified through Hedera Mirror Node before it contributes to totals. Use comma-separated `CLADE_TEAM_ACCOUNTS` and `CLADE_INDEPENDENT_ACCOUNTS` for reviewed ownership classification. Entries from unclassified wallets are visible in the ledger. Only confirmed and independently attributed payments count toward external revenue.
+
+### Quant and Forge
+
+Run two service instances with separate Hedera testnet accounts and ledger paths. Forge enables `POST /a/forge/assess` with `CLADE_LLM_ENDPOINT` (HTTPS chat-completions URL), `CLADE_LLM_API_KEY`, `CLADE_LLM_MODEL` and `CLADE_LLM_DAILY_CALL_LIMIT`. On the quant instance, use the quant's account as `CLADE_PAY_TO`, set its ECDSA key as `CLADE_QUANT_PRIVATE_KEY`, and configure `CLADE_FORGE_URL`, `CLADE_FORGE_ACCOUNT`, `CLADE_FORGE_MAX_TINYBAR` and `CLADE_FORGE_DAILY_TINYBAR`. The maximum inference price must be below the quant's own quote. The reservation counts against the day's limit even if the upstream call fails, so retries cannot exceed the configured allowance.
+
+```bash
+pnpm buy http://127.0.0.1:4021/a/quant/decide 0.0.1183558
+```
+
+A decision combines live token controls with a structured Forge assessment and the inference payment transaction. The quant logs the input payment after receiving its facilitator receipt. A team-run Forge is a team counterparty in consolidated books.
 
 ## Agentic Markets build plan
 

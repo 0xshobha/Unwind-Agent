@@ -27,17 +27,21 @@ export function createPaidFetch(account: string, privateKey: string, recipient: 
   const policy = createHbarPaymentPolicy(recipient, maxTinybar);
   const network = "hedera:testnet";
   const signer = createClientHederaSigner(account, PrivateKey.fromStringECDSA(privateKey), { network });
-  const client = new x402Client()
-    .register(network, new ExactHederaScheme(signer))
-    .registerPolicy(policy)
-    .setSpendControls({ allowedAssets: [{ network, asset: "0.0.0", maxAmountPerPayment: maxTinybar }] });
-  const request = wrapFetchWithPayment(transport, client);
-
   return async (endpoint: URL, init: RequestInit = {}) => {
     if (endpoint.username || endpoint.password || endpoint.hash ||
         (endpoint.protocol !== "https:" && !(endpoint.protocol === "http:" && ["127.0.0.1", "localhost", "[::1]"].includes(endpoint.hostname)))) {
       throw new Error("Use HTTPS or loopback HTTP for the paid endpoint");
     }
+
+    let amountTinybar: string | undefined;
+    const client = new x402Client()
+      .register(network, new ExactHederaScheme(signer))
+      .registerPolicy(policy)
+      .setSpendControls({ allowedAssets: [{ network, asset: "0.0.0", maxAmountPerPayment: maxTinybar }] })
+      .onAfterPaymentCreation(async ({ selectedRequirements }) => {
+        amountTinybar = selectedRequirements.amount;
+      });
+    const request = wrapFetchWithPayment(transport, client);
 
     const response = await request(endpoint, {
       ...init,
@@ -46,10 +50,10 @@ export function createPaidFetch(account: string, privateKey: string, recipient: 
     });
     const header = response.headers.get("payment-response");
     const settlement = header ? decodePaymentResponseHeader(header) : undefined;
-    if (!response.ok || !settlement?.success || !settlement.transaction || settlement.network !== network) {
+    if (!response.ok || !settlement?.success || !settlement.transaction || settlement.network !== network || !amountTinybar) {
       throw new Error(`Paid request did not return a Hedera testnet settlement (HTTP ${response.status})`);
     }
 
-    return { response, settlement };
+    return { response, settlement, amountTinybar };
   };
 }
