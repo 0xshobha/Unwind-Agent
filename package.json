@@ -26,6 +26,7 @@
     "governance:verify": "node --experimental-strip-types src/governance.ts --verify",
     "treasury": "node --experimental-strip-types src/treasury.ts",
     "bootstrap": "node --experimental-strip-types src/bootstrap.ts",
+    "data:snapshot": "node --experimental-strip-types src/data-snapshot.ts",
     "rehearsal": "node dist/rehearsal.js",
     "fleet:record-bootstrap": "node --experimental-strip-types src/record-bootstrap.ts",
     "birth": "node --experimental-strip-types src/birth.ts",

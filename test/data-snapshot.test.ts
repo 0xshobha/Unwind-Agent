@@ -1,0 +1,40 @@
+import assert from "node:assert/strict";
+import { appendFile, mkdtemp, readdir, rm, stat, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { test } from "node:test";
+import { createDataSnapshot, verifyDataSnapshot } from "../src/data-snapshot.ts";
+
+test("a hosted snapshot includes committed SQLite WAL data and rejects altered backups", async () => {
+  const source = await mkdtemp(join(tmpdir(), "clade-snapshot-"));
+  const target = join(source, "snapshot");
+  const names = ["quant.sqlite", "forge.sqlite", "selector.sqlite", "quant-test.sqlite", "treasury.sqlite"];
+  const databases: DatabaseSync[] = [];
+  try {
+    for (const name of names) {
+      const db = new DatabaseSync(join(source, name));
+      databases.push(db);
+      db.exec("PRAGMA journal_mode = WAL; CREATE TABLE test_value (value TEXT)");
+      db.prepare("INSERT INTO test_value VALUES (?)").run(name);
+    }
+    await writeFile(join(source, "setup.key"), "test-fixture");
+    assert.ok((await readdir(source)).includes("quant.sqlite-wal"));
+    const manifest = await createDataSnapshot(source, target);
+    assert.deepEqual(manifest.files.map(({ name }) => name), [...names].sort());
+    assert.deepEqual(await verifyDataSnapshot(target), manifest);
+    assert.equal((await stat(target)).mode & 0o777, 0o700);
+    for (const name of names) {
+      assert.equal((await stat(join(target, name))).mode & 0o777, 0o600);
+      const restored = new DatabaseSync(join(target, name), { readOnly: true });
+      try { assert.equal(restored.prepare("SELECT value FROM test_value").get()?.value, name); }
+      finally { restored.close(); }
+    }
+    await assert.rejects(createDataSnapshot(source, target), /already exists/);
+    await appendFile(join(target, "quant.sqlite"), "modified");
+    await assert.rejects(verifyDataSnapshot(target), /checksum failed/);
+  } finally {
+    for (const db of databases) db.close();
+    await rm(source, { recursive: true, force: true });
+  }
+});
