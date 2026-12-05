@@ -1,3 +1,4 @@
+import { fileURLToPath } from "node:url";
 import { HTTPFacilitatorClient, x402ResourceServer } from "@x402/core/server";
 import { paymentMiddleware } from "@x402/express";
 import { ExactHederaScheme } from "@x402/hedera/exact/server";
@@ -41,6 +42,12 @@ async function reconcile() {
 
 const app = express();
 app.disable("x-powered-by");
+app.use((_request, response, next) => {
+  response.set("Content-Security-Policy", "default-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'");
+  response.set("X-Content-Type-Options", "nosniff");
+  next();
+});
+app.use(express.static(fileURLToPath(new URL("../public/", import.meta.url))));
 
 app.get("/health", (_request, response) => {
   response.json({ app: "clade", network: "hedera:testnet", payments: payTo ? "x402" : "disabled" });

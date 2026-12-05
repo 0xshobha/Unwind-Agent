@@ -2,7 +2,7 @@
 
 ## Local build
 
-The current implementation serves Hedera testnet token-control reports using live Mirror Node data. Reports identify token controls such as pause, freeze, and supply keys and include the source URL. The architecture below describes the broader Clade proposal. Its dashboard, account fleet, paid inference, HCS publication, selector, treasury, ENS, and governance are still planned.
+The current implementation serves Hedera testnet token-control reports using live Mirror Node data. Reports identify token controls such as pause, freeze, and supply keys and include the source URL. The architecture below describes the broader Clade proposal. Its account fleet, paid inference, HCS publication, selector, treasury, ENS, and governance are still planned.
 
 Requires Node 22 and pnpm 10.34.5.
 
@@ -18,7 +18,7 @@ curl -fsS http://127.0.0.1:4021/health
 curl -fsS http://127.0.0.1:4021/a/quant/tokens/0.0.1183558
 ```
 
-The server binds to loopback by default. Set `CLADE_PAY_TO` to your own Hedera testnet recipient account ID at startup to enable the x402 gate. The default quote is 0.05 HBAR (5,000,000 tinybars). Override it with `CLADE_PRICE_TINYBAR`. An unsigned request in paid mode returns HTTP 402 with a `PAYMENT-REQUIRED` header. A signed payment and settlement still need end-to-end verification. The server uses the Blocky402 testnet facilitator and requires no private key to issue quotes.
+Open the dashboard at http://127.0.0.1:4021. The server binds to loopback by default. Set `CLADE_PAY_TO` to your own Hedera testnet recipient account ID at startup to enable the x402 gate. The default quote is 0.05 HBAR (5,000,000 tinybars). Override it with `CLADE_PRICE_TINYBAR`. An unsigned request in paid mode returns HTTP 402 with a `PAYMENT-REQUIRED` header. A signed payment and settlement still need end-to-end verification. The server uses the Blocky402 testnet facilitator and requires no private key to issue quotes.
 
 For a signed testnet purchase, start the server with your recipient ID in `CLADE_PAY_TO`, then set `BUYER_ACCOUNT_ID`, `BUYER_PRIVATE_KEY` (ECDSA), `BUYER_EXPECTED_RECIPIENT`, and `BUYER_MAX_PRICE_TINYBAR` in the separate buyer process. Run:
 
