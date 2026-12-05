@@ -3,7 +3,7 @@ import { dirname, resolve } from "node:path";
 import { readFile } from "node:fs/promises";
 import { openLedger, parseAccountList } from "./ledger.ts";
 import { selectEpoch, epochSeconds, inferencePriceFloor, type AgentEconomics } from "./selector.ts";
-import { gradeForecast, hbarCloses, skillFromBrier } from "./forecast.ts";
+import { gradeForecast, hbarCloses, skillFromBrier, type GradedForecast } from "./forecast.ts";
 import { closedEpochBalance } from "./epoch-balances.ts";
 import { mirrorReachedWatermark } from "./hedera-mirror.ts";
 import { isEntityId } from "./token-report.ts";
@@ -62,7 +62,7 @@ async function run() {
     if (!await mirrorReachedWatermark(close)) throw new Error(`Mirror Node has not indexed past epoch ${epoch} close`);
     const participating = members.filter(({ account }) => !selector.retirement(account));
     const receipts = new Map<string, ReturnType<typeof selector.settledInWindow>>();
-    const skill = new Map<string, { skill: number | null; gradedForecasts: number }>();
+    const skill = new Map<string, { skill: number | null; gradedForecasts: number; forecastEvidence?: GradedForecast }>();
     let prices: ReturnType<typeof hbarCloses> | undefined;
     for (const path of paths) {
       const accounts = new Set(participating.filter(({ account }) => sources.get(account) === path).map(({ account }) => account));
@@ -84,7 +84,9 @@ async function run() {
         }
         for (const account of accounts) {
           const track = agentLedger.forecastRecord(account, close);
-          skill.set(account, { skill: skillFromBrier(track.brier), gradedForecasts: track.count });
+          skill.set(account, {
+            skill: skillFromBrier(track.brier), gradedForecasts: track.count, forecastEvidence: agentLedger.forecastEvidence(account, close),
+          });
         }
       } finally {
         agentLedger.close();

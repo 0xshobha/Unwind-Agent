@@ -1,3 +1,5 @@
+import type { GradedForecast } from "./forecast.ts";
+
 export type TokenReport = {
   tokenId: string;
   name: string;
@@ -51,6 +53,7 @@ export type EpochDecision = {
     externalOrders: number;
     skill?: number | null;
     gradedForecasts?: number;
+    forecastEvidence?: GradedForecast;
     fitnessTinybar?: string;
   }[];
   childCandidate: { parent: string; priceTinybar: string; seedTinybar: string } | null;

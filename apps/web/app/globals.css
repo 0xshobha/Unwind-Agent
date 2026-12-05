@@ -103,6 +103,9 @@ tbody tr:last-child td { border-bottom: 0; }
 caption { text-align: left; font-weight: 650; }
 .panel > p:empty, .report-status:empty { display: none; }
 .panel table { margin-top: .65rem; }
+.forecast-evidence { margin-top: .25rem; min-width: 12rem; white-space: normal; }
+.forecast-evidence summary { cursor: pointer; color: var(--muted); }
+.forecast-evidence p { margin: .25rem 0; }
 
 @media (max-width: 58rem) {
   .hero { gap: 1.5rem; }

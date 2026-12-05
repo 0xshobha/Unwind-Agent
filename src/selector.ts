@@ -1,5 +1,5 @@
 import { birthFeeCap } from "./birth-policy.ts";
-import { fitness } from "./forecast.ts";
+import { fitness, type GradedForecast } from "./forecast.ts";
 import type { EpochDecision } from "./contracts.ts";
 
 export const epochSeconds = 3 * 60 * 60;
@@ -22,6 +22,7 @@ export type AgentEconomics = {
   externalOrders: number;
   skill?: number | null;
   gradedForecasts?: number;
+  forecastEvidence?: GradedForecast;
   status: "active" | "paused";
 };
 
@@ -74,6 +75,7 @@ export function selectEpoch(
       return {
         skill: agent.skill ?? null,
         gradedForecasts: agent.gradedForecasts ?? 0,
+        ...(agent.forecastEvidence ? { forecastEvidence: agent.forecastEvidence } : {}),
         fitnessTinybar: String(fitness(profit(agent), agent.skill) / 1_000_000n),
         label: agent.label,
         role: fleetRole(agent),

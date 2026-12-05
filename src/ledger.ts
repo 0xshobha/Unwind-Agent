@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync, type StatementSync } from "node:sqlite";
-import type { Forecast } from "./forecast.ts";
+import { marketSource, type Forecast, type GradedForecast } from "./forecast.ts";
 import { mirrorIndexingGraceSeconds, mirrorReachedWatermark, testnetMirror } from "./hedera-mirror.ts";
 import { isEntityId } from "./token-report.ts";
 
@@ -291,18 +291,25 @@ export function openLedger(path: string, team: ReadonlySet<string>, independent:
   const saveForecast = db.prepare("INSERT INTO hbar_forecasts (account, target, forecast) VALUES (?, ?, ?) ON CONFLICT DO NOTHING");
   const getForecast = db.prepare("SELECT forecast FROM hbar_forecasts WHERE account = ? AND target = ?");
   const noteForecastPayment = db.prepare("INSERT INTO hbar_forecast_payments VALUES (?, ?, ?) ON CONFLICT DO NOTHING");
-  const eligibleForecast = `EXISTS (
-    SELECT 1 FROM hbar_forecast_payments p JOIN settlements s ON s.tx = p.tx
+  const eligibleForecastPayments = `FROM hbar_forecast_payments p JOIN settlements s ON s.tx = p.tx
     WHERE p.account = f.account AND p.target = f.target AND s.consensus_timestamp IS NOT NULL
       AND CAST(s.consensus_timestamp AS INTEGER) >= json_extract(f.forecast, '$.baselineAt')
-      AND CAST(s.consensus_timestamp AS INTEGER) < f.target
-  )`;
+      AND CAST(s.consensus_timestamp AS INTEGER) < f.target`;
+  const eligibleForecast = `EXISTS (SELECT 1 ${eligibleForecastPayments})`;
   const ungradedForecasts = db.prepare(`SELECT account, forecast FROM hbar_forecasts f
     WHERE brier IS NULL AND target <= ? AND ${eligibleForecast}`);
   const grade = db.prepare(`UPDATE hbar_forecasts AS f SET target_usd = ?, brier = ?
     WHERE account = ? AND target = ? AND brier IS NULL AND ${eligibleForecast}`);
   const trackRecord = db.prepare(`SELECT COUNT(brier) AS count, AVG(brier) AS brier FROM hbar_forecasts f
     WHERE account = ? AND target <= ? AND ${eligibleForecast}`);
+  const latestGradedForecast = db.prepare(`
+    SELECT f.forecast, f.target_usd, f.brier, s.tx, s.consensus_timestamp
+    FROM hbar_forecasts f JOIN hbar_forecast_payments p ON p.tx = (
+      SELECT p.tx ${eligibleForecastPayments} ORDER BY s.consensus_timestamp, p.tx LIMIT 1
+    ) JOIN settlements s ON s.tx = p.tx
+    WHERE f.account = ? AND f.target <= ? AND f.brier IS NOT NULL
+    ORDER BY f.target DESC LIMIT 1
+  `);
 
   const linkMarketPayment = db.prepare("INSERT INTO market_event_payments (market, settlement) VALUES (?, ?)");
   const saveMarketEvent = db.prepare("INSERT INTO market_events VALUES (?, ?, ?) ON CONFLICT DO NOTHING");
@@ -735,6 +742,15 @@ export function openLedger(path: string, team: ReadonlySet<string>, independent:
     forecastRecord(account: string, through: number) {
       const row = trackRecord.get(account, through)!;
       return { count: row.count as number, brier: row.brier as number | null };
+    },
+    forecastEvidence(account: string, through: number): GradedForecast | undefined {
+      const row = latestGradedForecast.get(account, through);
+      if (!row) return;
+      return {
+        ...JSON.parse(row.forecast as string) as Forecast,
+        observedUsd: row.target_usd as number, brier: row.brier as number,
+        settlement: row.tx as string, settlementTimestamp: row.consensus_timestamp as string, source: marketSource,
+      };
     },
     latestEpoch() {
       const row = latestEpoch.get();

@@ -9,6 +9,14 @@ export type Forecast = {
   targetAt: number;
 };
 
+export type GradedForecast = Forecast & {
+  observedUsd: number;
+  brier: number;
+  settlement: string;
+  settlementTimestamp: string;
+  source: typeof marketSource;
+};
+
 export async function hbarCloses(now: number, get = fetch) {
   const response = await get(marketSource, { redirect: "error", signal: AbortSignal.timeout(5000) });
   if (!response.ok) throw new Error("HBAR reference market is unavailable");

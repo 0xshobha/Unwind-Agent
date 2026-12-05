@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { fitness, gradeForecast, hbarCloses, makeForecast, skillFromBrier } from "../src/forecast.ts";
+import { fitness, gradeForecast, hbarCloses, makeForecast, marketSource, skillFromBrier } from "../src/forecast.ts";
 import { openLedger } from "../src/ledger.ts";
+import { selectEpoch } from "../src/selector.ts";
 
 test("forecasts use completed candles and grade against a fixed later close", async () => {
   const closes = await hbarCloses(7215, async () => Response.json({
@@ -44,6 +45,14 @@ test("forecasts use completed candles and grade against a fixed later close", as
     const scored = ledger.forecastRecord("0.0.10", 14400);
     assert.equal(scored.count, 1);
     assert.ok(Math.abs(skillFromBrier(scored.brier)! - 0.19) < 1e-8);
+    assert.equal(ledger.forecastEvidence("0.0.10", 14399), undefined);
+    const evidence = ledger.forecastEvidence("0.0.10", 14400);
+    assert.deepEqual(evidence, { ...forecast, observedUsd: 1.02, brier, settlement: tx,
+      settlementTimestamp: "7215.000000000", source: marketSource });
+    const decision = selectEpoch(1, [{ label: "quant", account: sale.to, price: 10n, minimumPrice: 5n, maximumPrice: 20n,
+      balance: 100n, revenue: 50n, costs: 1n, externalOrders: 1, status: "active", forecastEvidence: evidence }]);
+    ledger.recordEpoch(decision);
+    assert.deepEqual(ledger.epoch(1)?.accounts[0]?.forecastEvidence, evidence);
   } finally {
     ledger.close();
   }

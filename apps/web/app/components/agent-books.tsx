@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import type { ControlStatus } from "../../../../src/control-topic";
 import type { FleetPublication, FleetSnapshot, LedgerSnapshot } from "../../../../src/contracts";
+import type { GradedForecast } from "../../../../src/forecast";
 import { hbar, request } from "./api";
 
 type Result = {
@@ -16,6 +17,29 @@ function GenealogyMessage({ publication }: { publication: FleetPublication | nul
   const { topic, sequence } = publication;
   return <a href={`https://testnet.mirrornode.hedera.com/api/v1/topics/${encodeURIComponent(topic)}/messages/${encodeURIComponent(sequence)}`}
     target="_blank" rel="noopener noreferrer">Message #{sequence}</a>;
+}
+
+const forecastDollars = new Intl.NumberFormat("en-US", {
+  style: "currency", currency: "USD", minimumFractionDigits: 4, maximumFractionDigits: 8,
+});
+const forecastTime = new Intl.DateTimeFormat("en-GB", {
+  timeZone: "UTC", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", hourCycle: "h23",
+});
+
+function ForecastEvidence({ evidence }: { evidence: GradedForecast }) {
+  return (
+    <details className="forecast-evidence">
+      <summary>Forecast evidence</summary>
+      <p>Target close {forecastTime.format(evidence.targetAt * 1000)} UTC</p>
+      <p>{(evidence.probabilityUp * 100).toFixed(2)}% chance of HBAR/USD rising</p>
+      <p>Baseline {forecastDollars.format(evidence.baselineUsd)} · Close {forecastDollars.format(evidence.observedUsd)}</p>
+      <p>Brier score {evidence.brier.toFixed(4)}</p>
+      <a href={evidence.source} target="_blank" rel="noopener noreferrer">Kraken candles</a>
+      {" · "}
+      <a href={`https://testnet.mirrornode.hedera.com/api/v1/transactions/${encodeURIComponent(evidence.settlement)}`}
+        target="_blank" rel="noopener noreferrer">Verified sale</a>
+    </details>
+  );
 }
 
 export function AgentBooks({ transaction }: { transaction?: string }) {
@@ -181,7 +205,10 @@ export function AgentBooks({ transaction }: { transaction?: string }) {
                     <td>{hbar(agent.revenueTinybar)}</td>
                     <td>{hbar(agent.costTinybar)}</td>
                     <td>{hbar(agent.balanceTinybar)}</td>
-                    <td>{agent.skill == null ? "Ungraded" : `${(agent.skill * 100).toFixed(0)}% (${agent.gradedForecasts})`}</td>
+                    <td>
+                      {agent.skill == null ? "Ungraded" : `${(agent.skill * 100).toFixed(0)}% (${agent.gradedForecasts})`}
+                      {agent.forecastEvidence && <ForecastEvidence evidence={agent.forecastEvidence} />}
+                    </td>
                     <td>{agent.reason}</td>
                   </tr>
                 ))}</tbody>
