@@ -42,8 +42,10 @@ async function observedMessageSequence(topic: string, transaction: string, paylo
 
 async function publish() {
   const kind = process.argv[2] ?? "settlement";
-  if (kind !== "settlement" && kind !== "birth") throw new Error("Usage: pnpm publish:hcs [settlement|birth]");
-  const topic = entity(kind === "birth" ? "CLADE_GENEALOGY_TOPIC" : "CLADE_HCS_TOPIC");
+  if (kind !== "settlement" && kind !== "birth" && kind !== "retirement") {
+    throw new Error("Usage: pnpm publish:hcs [settlement|birth|retirement]");
+  }
+  const topic = entity(kind === "settlement" ? "CLADE_HCS_TOPIC" : "CLADE_GENEALOGY_TOPIC");
   const account = entity("CLADE_HCS_OPERATOR");
   const feeTinybar = setting("CLADE_HCS_MAX_FEE_TINYBAR");
   if (!/^[1-9]\d{0,9}$/.test(feeTinybar)) throw new Error("Set a positive HCS fee cap in tinybars");
@@ -52,9 +54,14 @@ async function publish() {
   const team = parseAccountList(process.env.CLADE_TEAM_ACCOUNTS);
   if (process.env.CLADE_PAY_TO) team.add(entity("CLADE_PAY_TO"));
   const paymentPath = process.env.CLADE_LEDGER_PATH ?? "data/ledger.sqlite";
-  const path = kind === "birth" ? process.env.CLADE_SELECTOR_PATH ?? paymentPath : paymentPath;
+  const path = kind === "settlement" ? paymentPath : process.env.CLADE_SELECTOR_PATH ?? paymentPath;
   const ledger = openLedger(path, team, parseAccountList(process.env.CLADE_INDEPENDENT_ACCOUNTS));
-  const queue = kind === "birth" ? ledger.birthPublications : ledger.settlementPublications;
+  const queues = {
+    birth: ledger.birthPublications,
+    retirement: ledger.retirementPublications,
+    settlement: ledger.settlementPublications,
+  };
+  const queue = queues[kind];
   const client = Client.forTestnet().setOperator(account, key);
 
   try {
@@ -64,9 +71,9 @@ async function publish() {
       return;
     }
     if (!next.signed) {
-      const message = JSON.stringify(kind === "birth"
-        ? { v: 1, event: "BIRTH", ...next.entry }
-        : { v: 1, ...next.entry });
+      const message = JSON.stringify(kind === "settlement"
+        ? { v: 1, ...next.entry }
+        : { v: 1, event: kind === "birth" ? "BIRTH" : "DEATH", ...next.entry });
       let transaction = new TopicMessageSubmitTransaction()
         .setTopicId(topic).setMessage(message).setMaxChunks(1)
         .setMaxTransactionFee(Hbar.fromTinybars(feeTinybar))

@@ -1,4 +1,4 @@
-import type { EpochDecision, FleetBirth, LedgerEntry, LedgerSnapshot, Settlement } from "./contracts.ts";
+import type { EpochDecision, FleetBirth, FleetRetirement, LedgerEntry, LedgerSnapshot, Settlement } from "./contracts.ts";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -96,6 +96,23 @@ export function openLedger(path: string, team: ReadonlySet<string>, independent:
       sequence TEXT,
       PRIMARY KEY (topic, birth)
     ) STRICT;
+    CREATE TABLE IF NOT EXISTS fleet_retirements (
+      account TEXT PRIMARY KEY,
+      epoch INTEGER NOT NULL REFERENCES selector_epochs(epoch),
+      label TEXT NOT NULL,
+      treasury TEXT NOT NULL,
+      tx TEXT NOT NULL UNIQUE,
+      consensus_timestamp TEXT NOT NULL,
+      swept TEXT NOT NULL
+    ) STRICT;
+    CREATE TABLE IF NOT EXISTS retirement_publications (
+      topic TEXT NOT NULL,
+      retirement TEXT NOT NULL REFERENCES fleet_retirements(tx),
+      tx TEXT NOT NULL,
+      signed_transaction BLOB NOT NULL,
+      sequence TEXT,
+      PRIMARY KEY (topic, retirement)
+    ) STRICT;
     CREATE TABLE IF NOT EXISTS daily_budget (
       bucket TEXT NOT NULL,
       day TEXT NOT NULL,
@@ -146,6 +163,22 @@ export function openLedger(path: string, team: ReadonlySet<string>, independent:
     };
   }
 
+  const retirements = db.prepare("SELECT * FROM fleet_retirements ORDER BY consensus_timestamp DESC");
+  const getRetirement = db.prepare("SELECT * FROM fleet_retirements WHERE account = ?");
+  const insertRetirement = db.prepare(`
+    INSERT INTO fleet_retirements (account, epoch, label, treasury, tx, consensus_timestamp, swept)
+    SELECT ?, ?, ?, ?, ?, ?, ? FROM selector_epochs WHERE epoch = ?
+    ON CONFLICT(account) DO NOTHING
+  `);
+
+  function retirement(row: Record<string, unknown>): FleetRetirement {
+    return {
+      epoch: row.epoch as number, account: row.account as string, label: row.label as string,
+      treasury: row.treasury as string, transaction: row.tx as string,
+      consensusTimestamp: row.consensus_timestamp as string, sweptTinybar: row.swept as string,
+    };
+  }
+
   function classify(from: string, to: string, kind: Settlement["kind"]): LedgerEntry["classification"] {
     const counterparty = kind === "revenue" ? from : to;
     return team.has(counterparty) ? "team" : independent.has(counterparty) ? "independent" : "unclassified";
@@ -163,9 +196,9 @@ export function openLedger(path: string, team: ReadonlySet<string>, independent:
   }
 
   function publicationQueue<Entry>(
-    table: "settlements" | "fleet_births",
-    outbox: "publications" | "birth_publications",
-    reference: "settlement" | "birth",
+    table: "settlements" | "fleet_births" | "fleet_retirements",
+    outbox: "publications" | "birth_publications" | "retirement_publications",
+    reference: "settlement" | "birth" | "retirement",
     read: (row: Record<string, unknown>) => Entry,
   ) {
     const next = db.prepare(`
@@ -230,6 +263,21 @@ export function openLedger(path: string, team: ReadonlySet<string>, independent:
       if (!isEntityId(account) || account === "0.0.0" || !timestampPattern.test(timestamp)) throw new Error("Invalid account birth evidence");
       return confirmBirth.run(account, timestamp, epoch, normalizeTransactionId(tx)).changes === 1;
     },
+    retirements() {
+      return retirements.all().map(retirement);
+    },
+    retirement(account: string) {
+      const row = getRetirement.get(account);
+      return row ? retirement(row) : undefined;
+    },
+    recordRetirement(item: FleetRetirement) {
+      const tx = normalizeTransactionId(item.transaction);
+      if (!timestampPattern.test(item.consensusTimestamp) || !/^\d{1,18}$/.test(item.sweptTinybar)) {
+        throw new Error("Invalid fleet retirement evidence");
+      }
+      return insertRetirement.run(item.account, item.epoch, item.label, item.treasury, tx,
+        item.consensusTimestamp, item.sweptTinybar, item.epoch).changes === 1;
+    },
     recordEpoch(decision: EpochDecision) {
       return recordEpoch.run(decision.epoch, JSON.stringify(decision)).changes === 1;
     },
@@ -281,6 +329,7 @@ export function openLedger(path: string, team: ReadonlySet<string>, independent:
     },
     settlementPublications: publicationQueue("settlements", "publications", "settlement", entry),
     birthPublications: publicationQueue("fleet_births", "birth_publications", "birth", birth),
+    retirementPublications: publicationQueue("fleet_retirements", "retirement_publications", "retirement", retirement),
     close() {
       db.close();
     },

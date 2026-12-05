@@ -116,7 +116,7 @@ export async function createCladeService(env: NodeJS.ProcessEnv, dependencies: {
 
   app.get("/api/fleet", (_request, response) => {
     response.set("Cache-Control", "no-store");
-    response.json({ decision: selector.latestEpoch() ?? null, births: selector.births() });
+    response.json({ decision: selector.latestEpoch() ?? null, births: selector.births(), retirements: selector.retirements() });
   });
 
   function quantDecision() {
@@ -124,6 +124,10 @@ export async function createCladeService(env: NodeJS.ProcessEnv, dependencies: {
   }
 
   function allowQuant(response: express.Response) {
+    if (payTo && selector.retirement(payTo)) {
+      response.status(410).json({ error: "Quant was retired by the selector" });
+      return false;
+    }
     if (quantDecision()?.action !== "pause") return true;
     response.status(503).json({ error: "Quant is paused by the selector" });
     return false;

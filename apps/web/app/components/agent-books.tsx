@@ -1,13 +1,14 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import type { EpochDecision, FleetBirth, LedgerSnapshot } from "../../../../src/contracts";
+import type { EpochDecision, FleetBirth, FleetRetirement, LedgerSnapshot } from "../../../../src/contracts";
 import { hbar, request } from "./api";
 
 type Result = {
   ledger: LedgerSnapshot | null;
   decision: EpochDecision | null;
   births: FleetBirth[];
+  retirements: FleetRetirement[];
   fleetUnavailable: boolean;
 };
 
@@ -20,12 +21,13 @@ export function AgentBooks() {
     let cancelled = false;
     void Promise.allSettled([
       request<LedgerSnapshot>("/api/ledger"),
-      request<{ decision: EpochDecision | null; births?: FleetBirth[] }>("/api/fleet"),
+      request<{ decision: EpochDecision | null; births?: FleetBirth[]; retirements?: FleetRetirement[] }>("/api/fleet"),
     ]).then(([ledger, fleet]) => {
       if (cancelled) return;
       setResult({
         ledger: ledger.status === "fulfilled" ? ledger.value : null,
         births: fleet.status === "fulfilled" ? fleet.value.births ?? [] : [],
+        retirements: fleet.status === "fulfilled" ? fleet.value.retirements ?? [] : [],
         decision: fleet.status === "fulfilled" ? fleet.value.decision : null,
         fleetUnavailable: fleet.status === "rejected",
       });
@@ -38,6 +40,7 @@ export function AgentBooks() {
   const decision = result?.decision;
   const entries = ledger?.entries ?? [];
   const births = result?.births ?? [];
+  const retirements = result?.retirements ?? [];
   const totals = [
     ["External revenue", ledger?.externalRevenueTinybar],
     ["External input cost", ledger?.externalCostTinybar],
@@ -121,6 +124,24 @@ export function AgentBooks() {
                     <a href={`https://hashscan.io/testnet/transaction/${encodeURIComponent(birth.consensusTimestamp)}`}
                       target="_blank" rel="noopener noreferrer">{birth.account}</a>
                   ) : "Pending Mirror Node"}</td>
+                </tr>
+              ))}</tbody>
+            </table>
+          </div>
+        )}
+        {retirements.length > 0 && (
+          <div className="scroll">
+            <table>
+              <caption>Verified retirements</caption>
+              <thead><tr><th scope="col">Agent</th><th scope="col">Epoch</th><th scope="col">Treasury</th><th scope="col">Balance transferred</th><th scope="col">Transaction</th></tr></thead>
+              <tbody>{retirements.map((retirement) => (
+                <tr key={retirement.account}>
+                  <td>{retirement.label}</td>
+                  <td>{retirement.epoch}</td>
+                  <td>{retirement.treasury}</td>
+                  <td>{hbar(retirement.sweptTinybar)}</td>
+                  <td><a href={`https://hashscan.io/testnet/transaction/${encodeURIComponent(retirement.consensusTimestamp)}`}
+                    target="_blank" rel="noopener noreferrer">{retirement.transaction}</a></td>
                 </tr>
               ))}</tbody>
             </table>

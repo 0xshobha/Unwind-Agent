@@ -58,3 +58,13 @@ export type FleetBirth = {
   account: string | null;
   consensusTimestamp: string | null;
 };
+
+export type FleetRetirement = {
+  epoch: number;
+  label: string;
+  account: string;
+  treasury: string;
+  transaction: string;
+  consensusTimestamp: string;
+  sweptTinybar: string;
+};

@@ -72,7 +72,8 @@ async function run() {
         agentLedger.close();
       }
     }
-    const fleet = await Promise.all(members.map(async (member): Promise<AgentEconomics> => {
+    const participating = members.filter(({ account }) => !selector.retirement(account));
+    const fleet = await Promise.all(participating.map(async (member): Promise<AgentEconomics> => {
       const rows = receipts.get(sources.get(member.account) ?? fallback) ?? [];
       const prior = previous?.accounts.find(({ account }) => account === member.account);
       const sales = rows.filter((row) => row.kind === "revenue" && row.to === member.account && row.classification === "independent");

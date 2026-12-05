@@ -28,10 +28,18 @@ test("quants consume one epoch from a shared selector while retaining separate p
       accounts: [
         { ...status, account: "0.0.11", label: "quant-a", action: "keep", nextPriceTinybar: "4500000" },
         { ...status, account: "0.0.12", label: "quant-b", action: "pause", nextPriceTinybar: "5000000" },
+        { ...status, account: "0.0.13", label: "quant-c", action: "keep", nextPriceTinybar: "5000000" },
+        { ...status, account: "0.0.14", label: "quant-d", action: "pause", nextPriceTinybar: "5000000" },
       ],
       childCandidate: null,
     }));
-    for (const [account, expected] of [["0.0.11", 402], ["0.0.12", 503]] as const) {
+    const retirement = {
+      epoch: 1, label: "quant-d", account: "0.0.14", treasury: "0.0.15",
+      transaction: "0.0.14-1796461996-320372104", consensusTimestamp: "1796461997.320372104",
+      sweptTinybar: "1000000",
+    };
+    selector.recordRetirement(retirement);
+    for (const [account, expected] of [["0.0.11", 402], ["0.0.12", 503], ["0.0.14", 410]] as const) {
       const service = await createCladeService({
         CLADE_PAY_TO: account, CLADE_LEDGER_PATH: join(directory, `${account}.sqlite`),
         CLADE_SELECTOR_PATH: selectorPath, CLADE_SELECTOR_ENFORCE: "1",
@@ -48,6 +56,11 @@ test("quants consume one epoch from a shared selector while retaining separate p
         if (expected === 402) {
           const quote = decodePaymentRequiredHeader(response.headers.get("payment-required")!);
           assert.equal(quote.accepts[0]?.amount, "4500000");
+        }
+        if (expected === 410) {
+          const fleet = await fetch(`http://127.0.0.1:${address.port}/api/fleet`);
+          assert.equal(fleet.status, 200);
+          assert.deepEqual((await fleet.json()).retirements, [retirement]);
         }
       } finally {
         await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
