@@ -53,6 +53,8 @@ Set `CLADE_HCS_TOPIC`, `CLADE_HCS_OPERATOR`, `CLADE_HCS_OPERATOR_KEY`, and `CLAD
 
 For genealogy, set `CLADE_GENEALOGY_TOPIC` and run `pnpm publish:hcs birth` against the selector database. Only an account creation confirmed by Mirror Node enters this queue. The publisher records one signed transaction per birth and topic. It checks the topic and exact message bytes when recovering a previous submission from Mirror Node.
 
+Run `pnpm publish:hcs epoch` to publish the next saved selector epoch to the same genealogy topic. The `EPOCH` message contains the epoch number and `decisionSha256`. The command prints the topic, sequence, and transaction after Mirror Node confirms the exact message. To reproduce the digest, pipe the raw `GET /api/fleet/epochs/<epoch>` response into `sha256sum` without reformatting the JSON. The digest commits to the saved decision bytes. [Hedera HCS message submission](https://docs.hedera.com/native/consensus/submit-message)
+
 ### Quant and Forge
 
 Run two service instances with separate Hedera testnet accounts and ledger paths. Forge enables `POST /a/forge/assess` with `CLADE_LLM_ENDPOINT` (HTTPS chat-completions URL), `CLADE_LLM_API_KEY`, `CLADE_LLM_MODEL` and `CLADE_LLM_DAILY_CALL_LIMIT`. On the quant instance, use the quant's account as `CLADE_PAY_TO`, set its ECDSA key as `CLADE_QUANT_PRIVATE_KEY`, and configure `CLADE_FORGE_URL`, `CLADE_FORGE_ACCOUNT`, `CLADE_FORGE_MAX_TINYBAR` and `CLADE_FORGE_DAILY_TINYBAR`. The maximum inference price must be below the quant's own quote. The reservation counts against the day's limit even if the upstream call fails, so retries cannot exceed the configured allowance.

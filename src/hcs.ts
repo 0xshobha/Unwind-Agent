@@ -42,8 +42,8 @@ async function observedMessageSequence(topic: string, transaction: string, paylo
 
 async function publish() {
   const kind = process.argv[2] ?? "settlement";
-  if (kind !== "settlement" && kind !== "birth" && kind !== "retirement") {
-    throw new Error("Usage: pnpm publish:hcs [settlement|birth|retirement]");
+  if (kind !== "settlement" && kind !== "birth" && kind !== "retirement" && kind !== "epoch") {
+    throw new Error("Usage: pnpm publish:hcs [settlement|birth|retirement|epoch]");
   }
   const topic = entity(kind === "settlement" ? "CLADE_HCS_TOPIC" : "CLADE_GENEALOGY_TOPIC");
   const account = entity("CLADE_HCS_OPERATOR");
@@ -60,7 +60,9 @@ async function publish() {
     birth: ledger.birthPublications,
     retirement: ledger.retirementPublications,
     settlement: ledger.settlementPublications,
+    epoch: ledger.epochPublications,
   };
+  const events = { birth: "BIRTH", retirement: "DEATH", epoch: "EPOCH" } as const;
   const queue = queues[kind];
   const client = Client.forTestnet().setOperator(account, key);
 
@@ -70,10 +72,10 @@ async function publish() {
       console.log(`No verified ${kind} is waiting for HCS publication`);
       return;
     }
+    const message = JSON.stringify(kind === "settlement"
+      ? { v: 1, ...next.entry }
+      : { v: 1, event: events[kind], ...next.entry });
     if (!next.signed) {
-      const message = JSON.stringify(kind === "settlement"
-        ? { v: 1, ...next.entry }
-        : { v: 1, event: kind === "birth" ? "BIRTH" : "DEATH", ...next.entry });
       let transaction = new TopicMessageSubmitTransaction()
         .setTopicId(topic).setMessage(message).setMaxChunks(1)
         .setMaxTransactionFee(Hbar.fromTinybars(feeTinybar))
@@ -81,17 +83,18 @@ async function publish() {
       transaction = await transaction.sign(key);
       if (submitKey) transaction = await transaction.sign(PrivateKey.fromStringECDSA(submitKey));
       if (!transaction.transactionId) throw new Error("No transaction ID was assigned");
-      queue.prepare(topic, next.entry.transaction, transaction.transactionId.toString(), transaction.toBytes());
+      queue.prepare(topic, next.source, transaction.transactionId.toString(), transaction.toBytes());
     }
 
     const prepared = queue.next(topic);
-    if (!prepared?.signed || !prepared.transaction || prepared.entry.transaction !== next.entry.transaction) {
+    if (!prepared?.signed || !prepared.transaction || prepared.source !== next.source) {
       throw new Error("HCS queue changed during publication; rerun the command");
     }
     const transaction = Transaction.fromBytes(prepared.signed);
     if (!(transaction instanceof TopicMessageSubmitTransaction) ||
         !transaction.transactionId || normalizeTransactionId(transaction.transactionId.toString()) !== prepared.transaction ||
-        transaction.topicId?.toString() !== topic || !transaction.message) {
+        transaction.topicId?.toString() !== topic || !transaction.message ||
+        (kind === "epoch" && !Buffer.from(transaction.message).equals(Buffer.from(message)))) {
       throw new Error("Stored HCS transaction does not match the queued event");
     }
 
@@ -100,10 +103,13 @@ async function publish() {
       const submission = await transaction.execute(client);
       const receipt = await submission.getReceipt(client);
       if (!receipt.topicSequenceNumber) throw new Error("No HCS sequence number was returned");
-      sequence = receipt.topicSequenceNumber.toString();
+      sequence = kind === "epoch"
+        ? await observedMessageSequence(topic, prepared.transaction, transaction.message)
+        : receipt.topicSequenceNumber.toString();
+      if (!sequence) throw new Error("HCS receipt is available; rerun after the epoch message is indexed");
     }
-    queue.complete(topic, prepared.entry.transaction, prepared.transaction, sequence);
-    console.log(JSON.stringify({ topic, sequence, transaction: prepared.transaction, [kind]: prepared.entry.transaction }));
+    queue.complete(topic, prepared.source, prepared.transaction, sequence);
+    console.log(JSON.stringify({ topic, sequence, transaction: prepared.transaction, [kind]: prepared.source }));
   } finally {
     client.close();
     ledger.close();

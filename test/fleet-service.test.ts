@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { once } from "node:events";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -56,6 +57,25 @@ test("quants consume one epoch from a shared selector while retaining separate p
         if (expected === 402) {
           const quote = decodePaymentRequiredHeader(response.headers.get("payment-required")!);
           assert.equal(quote.accepts[0]?.amount, "4500000");
+          const epochUrl = `http://127.0.0.1:${address.port}/api/fleet/epochs`;
+          const committed = await fetch(`${epochUrl}/1`);
+          assert.equal(committed.status, 200);
+          assert.equal(committed.headers.get("content-type"), "application/json; charset=utf-8");
+          const saved = await committed.text();
+          assert.equal(saved, selector.epochJson(1));
+          const queue = selector.epochPublications;
+          const topic = "0.0.20";
+          const hcsTx = "0.0.21-1796462050-320372104";
+          assert.deepEqual(queue.next(topic)?.entry, { epoch: 1, decisionSha256: createHash("sha256").update(saved).digest("hex") });
+          assert.equal(queue.prepare(topic, 2, hcsTx, Uint8Array.of(1)), false);
+          assert.equal(queue.prepare(topic, 1, hcsTx, Uint8Array.of(1)), true);
+          assert.equal(queue.prepare(topic, 1, "0.0.21-1796462051-320372104", Uint8Array.of(2)), false);
+          assert.equal(queue.next(topic)?.transaction, hcsTx);
+          assert.equal(queue.complete(topic, 1, hcsTx, "5"), true);
+          assert.equal(queue.next(topic), undefined);
+          assert.equal(queue.next("0.0.22")?.source, 1);
+          assert.equal((await fetch(`${epochUrl}/2`)).status, 404);
+          assert.equal((await fetch(`${epochUrl}/01`)).status, 400);
         }
         if (expected === 410) {
           const fleet = await fetch(`http://127.0.0.1:${address.port}/api/fleet`);

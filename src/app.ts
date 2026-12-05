@@ -119,6 +119,21 @@ export async function createCladeService(env: NodeJS.ProcessEnv, dependencies: {
     response.json({ decision: selector.latestEpoch() ?? null, births: selector.births(), retirements: selector.retirements() });
   });
 
+  app.get("/api/fleet/epochs/:epoch", (request, response) => {
+    const id = Number(request.params.epoch);
+    response.set("Cache-Control", "no-store");
+    if (!/^[1-9]\d*$/.test(request.params.epoch) || !Number.isSafeInteger(id)) {
+      response.status(400).json({ error: "Use a positive epoch number" });
+      return;
+    }
+    const decision = selector.epochJson(id);
+    if (!decision) {
+      response.status(404).json({ error: "Epoch decision not found" });
+      return;
+    }
+    response.type("application/json").send(decision);
+  });
+
   function quantDecision() {
     return enforceSelector && payTo ? selector.latestEpoch()?.accounts.find(({ account }) => account === payTo) : undefined;
   }

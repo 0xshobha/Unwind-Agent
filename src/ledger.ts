@@ -1,4 +1,5 @@
 import type { EpochDecision, FleetBirth, FleetRetirement, LedgerEntry, LedgerSnapshot, Settlement } from "./contracts.ts";
+import { createHash } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -76,6 +77,14 @@ export function openLedger(path: string, team: ReadonlySet<string>, independent:
       epoch INTEGER PRIMARY KEY,
       decision TEXT NOT NULL
     ) STRICT;
+    CREATE TABLE IF NOT EXISTS epoch_publications (
+      topic TEXT NOT NULL,
+      epoch INTEGER NOT NULL REFERENCES selector_epochs(epoch),
+      tx TEXT NOT NULL,
+      signed_transaction BLOB NOT NULL,
+      sequence TEXT,
+      PRIMARY KEY (topic, epoch)
+    ) STRICT;
     CREATE TABLE IF NOT EXISTS fleet_births (
       epoch INTEGER PRIMARY KEY REFERENCES selector_epochs(epoch),
       label TEXT NOT NULL UNIQUE,
@@ -142,6 +151,10 @@ export function openLedger(path: string, team: ReadonlySet<string>, independent:
   const recordEpoch = db.prepare("INSERT INTO selector_epochs VALUES (?, ?) ON CONFLICT(epoch) DO NOTHING");
 
   const epochById = db.prepare("SELECT decision FROM selector_epochs WHERE epoch = ?");
+
+  function epochJson(id: number): string | undefined {
+    return epochById.get(id)?.decision as string | undefined;
+  }
   const addBirth = db.prepare(`
     INSERT INTO fleet_births (epoch, label, parent, wallet, seed, price, tx, signed)
     SELECT ?, ?, ?, ?, ?, ?, ?, ? FROM selector_epochs WHERE epoch = ?
@@ -196,22 +209,26 @@ export function openLedger(path: string, team: ReadonlySet<string>, independent:
   }
 
   function publicationQueue<Entry>(
-    table: "settlements" | "fleet_births" | "fleet_retirements",
-    outbox: "publications" | "birth_publications" | "retirement_publications",
-    reference: "settlement" | "birth" | "retirement",
+    table: "settlements" | "fleet_births" | "fleet_retirements" | "selector_epochs",
+    outbox: "publications" | "birth_publications" | "retirement_publications" | "epoch_publications",
+    reference: "settlement" | "birth" | "retirement" | "epoch",
     read: (row: Record<string, unknown>) => Entry,
   ) {
+    const epoch = reference === "epoch";
+    const key = epoch ? "epoch" : "tx";
+    const eligible = epoch ? "1" : "consensus_timestamp IS NOT NULL";
+    const order = epoch ? "s.epoch" : "s.consensus_timestamp, s.tx";
     const next = db.prepare(`
       SELECT s.*, p.tx AS publication_tx, p.signed_transaction
       FROM ${table} AS s
-      LEFT JOIN ${outbox} AS p ON p.${reference} = s.tx AND p.topic = ?
-      WHERE s.consensus_timestamp IS NOT NULL AND p.sequence IS NULL
-      ORDER BY p.tx IS NULL, s.consensus_timestamp, s.tx
+      LEFT JOIN ${outbox} AS p ON p.${reference} = s.${key} AND p.topic = ?
+      WHERE ${eligible} AND p.sequence IS NULL
+      ORDER BY p.tx IS NULL, ${order}
       LIMIT 1
     `);
     const prepare = db.prepare(`
       INSERT INTO ${outbox} (topic, ${reference}, tx, signed_transaction)
-      SELECT ?, tx, ?, ? FROM ${table} WHERE tx = ? AND consensus_timestamp IS NOT NULL
+      SELECT ?, ${key}, ?, ? FROM ${table} WHERE ${key} = ? AND ${eligible}
       ON CONFLICT(topic, ${reference}) DO NOTHING
     `);
     const complete = db.prepare(`
@@ -222,14 +239,15 @@ export function openLedger(path: string, team: ReadonlySet<string>, independent:
         const row = next.get(topic);
         return row ? {
           entry: read(row),
+          source: row[key] as string | number,
           transaction: row.publication_tx as string | null,
           signed: row.signed_transaction as Uint8Array | null,
         } : undefined;
       },
-      prepare(topic: string, source: string, transaction: string, signed: Uint8Array) {
+      prepare(topic: string, source: string | number, transaction: string, signed: Uint8Array) {
         return prepare.run(topic, normalizeTransactionId(transaction), signed, source).changes === 1;
       },
-      complete(topic: string, source: string, transaction: string, sequence: string) {
+      complete(topic: string, source: string | number, transaction: string, sequence: string) {
         if (!/^[1-9]\d*$/.test(sequence)) throw new Error("Invalid HCS sequence");
         return complete.run(sequence, topic, source, normalizeTransactionId(transaction)).changes === 1;
       },
@@ -245,9 +263,10 @@ export function openLedger(path: string, team: ReadonlySet<string>, independent:
       return row ? JSON.parse(row.decision as string) as EpochDecision : undefined;
     },
     epoch(id: number) {
-      const row = epochById.get(id);
-      return row ? JSON.parse(row.decision as string) as EpochDecision : undefined;
+      const decision = epochJson(id);
+      return decision ? JSON.parse(decision) as EpochDecision : undefined;
     },
+    epochJson,
     birth(id: number) {
       const row = getBirth.get(id);
       return row ? { ...birth(row), signed: row.signed as Uint8Array } : undefined;
@@ -330,6 +349,10 @@ export function openLedger(path: string, team: ReadonlySet<string>, independent:
     settlementPublications: publicationQueue("settlements", "publications", "settlement", entry),
     birthPublications: publicationQueue("fleet_births", "birth_publications", "birth", birth),
     retirementPublications: publicationQueue("fleet_retirements", "retirement_publications", "retirement", retirement),
+    epochPublications: publicationQueue("selector_epochs", "epoch_publications", "epoch", (row) => ({
+      epoch: row.epoch as number,
+      decisionSha256: createHash("sha256").update(row.decision as string, "utf8").digest("hex"),
+    })),
     close() {
       db.close();
     },
