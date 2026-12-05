@@ -2,7 +2,7 @@
 
 ## Local build
 
-Clade uses Next.js App Router, React and TypeScript for the dashboard, and Express for x402, Hedera queries and the SQLite ledger. The production build serves both from the same origin. Token-control reports use live Hedera testnet Mirror Node data. Reports identify token controls such as pause, freeze, and supply keys and include the source URL. The architecture below describes the broader Clade proposal. Testnet provisioning for new fleet accounts, live name and account setup, a signed treasury swap, and live governance verification are still pending.
+Clade uses Next.js App Router, React and TypeScript for the dashboard, and Express for x402, Hedera queries and the SQLite ledger. The production build serves both from the same origin. Token-control reports use live Hedera testnet Mirror Node data. Reports identify token controls such as pause, freeze, and supply keys and include the source URL. The architecture below describes the broader Clade proposal. The live paid rehearsal, ENS name setup, a signed treasury swap, and live governance verification need funded testnet accounts.
 
 Requires Node 22 and pnpm 10.34.5.
 
@@ -27,6 +27,10 @@ pnpm buy http://127.0.0.1:4021/a/quant/tokens/0.0.1183558
 ```
 
 The buyer pins the recipient, network, asset, and maximum spend before signing. Its transaction output comes from the facilitator receipt.
+
+### Bootstrap testnet accounts
+
+Put the funded testnet ECDSA payer key in `testnet-payer.key` inside a private directory outside the repository, with file mode 600. Run `pnpm bootstrap <absolute-setup-directory>` to check the payer on Mirror Node. With `--send`, it creates separate Quant and Forge accounts with a 1 testnet HBAR seed each and a submit-key-protected HCS ledger topic. It stores agent keys and retry data in the setup directory and prints public account and topic IDs. The first testnet purchase can use the payer as the buyer and the Quant as the recipient. Include the payer and Forge IDs in `CLADE_TEAM_ACCOUNTS` for that run. [Official testnet faucet](https://portal.hedera.com/faucet)
 
 ### Settlement ledger
 

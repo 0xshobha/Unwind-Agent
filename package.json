@@ -20,7 +20,8 @@
     "build:api": "tsc",
     "dev:web": "pnpm --filter @clade/web dev",
     "governance:register": "node --experimental-strip-types src/governance.ts",
-    "treasury": "node --experimental-strip-types src/treasury.ts"
+    "treasury": "node --experimental-strip-types src/treasury.ts",
+    "bootstrap": "node --experimental-strip-types src/bootstrap.ts"
   },
   "dependencies": {
     "@bloxchain/contracts": "2.0.0",
