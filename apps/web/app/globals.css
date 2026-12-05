@@ -26,6 +26,7 @@ article strong { color: var(--accent); font-size: clamp(1.05rem, 3vw, 1.75rem); 
 .panel h2 { margin: 0; font-size: 1.25rem; }
 .section-heading, .field { display: flex; align-items: center; gap: .7rem; }
 .section-heading { justify-content: space-between; }
+.evidence { display: flex; flex-wrap: wrap; gap: .25rem 1rem; margin: .55rem 0 0; padding: 0; list-style: none; color: var(--muted); font-size: .9rem; }
 button, input { padding: .6rem .85rem; border: 1px solid var(--edge); border-radius: .45rem; font: inherit; }
 button { background: var(--accent); color: var(--page); font-weight: 650; cursor: pointer; }
 button:disabled { opacity: .65; cursor: wait; }

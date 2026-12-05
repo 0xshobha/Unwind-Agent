@@ -44,6 +44,7 @@ test("quants consume one epoch from a shared selector while retaining separate p
       const service = await createCladeService({
         CLADE_PAY_TO: account, CLADE_LEDGER_PATH: join(directory, `${account}.sqlite`),
         CLADE_SELECTOR_PATH: selectorPath, CLADE_SELECTOR_ENFORCE: "1",
+        CLADE_GENEALOGY_TOPIC: "0.0.20",
       }, { facilitator });
       const server = service.app.listen(0, "127.0.0.1");
       await once(server, "listening");
@@ -66,12 +67,15 @@ test("quants consume one epoch from a shared selector while retaining separate p
           const queue = selector.epochPublications;
           const topic = "0.0.20";
           const hcsTx = "0.0.21-1796462050-320372104";
+          const fleetUrl = `http://127.0.0.1:${address.port}/api/fleet`;
           assert.deepEqual(queue.next(topic)?.entry, { epoch: 1, decisionSha256: createHash("sha256").update(saved).digest("hex") });
           assert.equal(queue.prepare(topic, 2, hcsTx, Uint8Array.of(1)), false);
           assert.equal(queue.prepare(topic, 1, hcsTx, Uint8Array.of(1)), true);
           assert.equal(queue.prepare(topic, 1, "0.0.21-1796462051-320372104", Uint8Array.of(2)), false);
           assert.equal(queue.next(topic)?.transaction, hcsTx);
+          assert.equal((await (await fetch(fleetUrl)).json()).epochPublication, null);
           assert.equal(queue.complete(topic, 1, hcsTx, "5"), true);
+          assert.deepEqual((await (await fetch(fleetUrl)).json()).epochPublication, { topic, sequence: "5" });
           assert.equal(queue.next(topic), undefined);
           assert.equal(queue.next("0.0.22")?.source, 1);
           assert.equal((await fetch(`${epochUrl}/2`)).status, 404);

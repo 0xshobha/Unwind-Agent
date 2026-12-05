@@ -6,6 +6,7 @@ import { paymentMiddleware } from "@x402/express";
 import { ExactHederaScheme } from "@x402/hedera/exact/server";
 import express, { type ErrorRequestHandler } from "express";
 import { createPaidFetch } from "./buyer.ts";
+import type { FleetSnapshot } from "./contracts.ts";
 import { createInference, parseFacts, parseSignal } from "./inference.ts";
 import { openLedger, parseAccountList } from "./ledger.ts";
 import { getTokenReport, isEntityId, TokenReportError } from "./token-report.ts";
@@ -20,6 +21,7 @@ export async function createCladeService(env: NodeJS.ProcessEnv, dependencies: {
   const decisionRoute = "/a/quant/decide";
   const forgeRoute = "/a/forge/assess";
   const enforceSelector = env.CLADE_SELECTOR_ENFORCE === "1";
+  const genealogyTopic = env.CLADE_GENEALOGY_TOPIC;
 
   function required(name: string) {
     const value = env[name];
@@ -37,6 +39,9 @@ export async function createCladeService(env: NodeJS.ProcessEnv, dependencies: {
     throw new Error("CLADE_PAY_TO must be a Hedera testnet account ID");
   }
   if (!/^[1-9]\d{0,17}$/.test(priceTinybar)) throw new Error("CLADE_PRICE_TINYBAR must be a positive tinybar amount");
+  if (genealogyTopic !== undefined && (!isEntityId(genealogyTopic) || genealogyTopic === "0.0.0")) {
+    throw new Error("CLADE_GENEALOGY_TOPIC must be a Hedera testnet topic ID");
+  }
 
   const provider = env.CLADE_LLM_ENDPOINT ? {
     infer: createInference(new URL(env.CLADE_LLM_ENDPOINT), required("CLADE_LLM_API_KEY"), required("CLADE_LLM_MODEL")),
@@ -116,7 +121,11 @@ export async function createCladeService(env: NodeJS.ProcessEnv, dependencies: {
 
   app.get("/api/fleet", (_request, response) => {
     response.set("Cache-Control", "no-store");
-    response.json({ decision: selector.latestEpoch() ?? null, births: selector.births(), retirements: selector.retirements() });
+    const decision = selector.latestEpoch() ?? null;
+    response.json({
+      decision, births: selector.births(), retirements: selector.retirements(),
+      epochPublication: decision && genealogyTopic ? selector.epochPublication(decision.epoch, genealogyTopic) : null,
+    } satisfies FleetSnapshot);
   });
 
   app.get("/api/fleet/epochs/:epoch", (request, response) => {

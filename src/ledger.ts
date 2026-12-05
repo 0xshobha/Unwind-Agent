@@ -151,6 +151,7 @@ export function openLedger(path: string, team: ReadonlySet<string>, independent:
   const recordEpoch = db.prepare("INSERT INTO selector_epochs VALUES (?, ?) ON CONFLICT(epoch) DO NOTHING");
 
   const epochById = db.prepare("SELECT decision FROM selector_epochs WHERE epoch = ?");
+  const epochPublication = db.prepare("SELECT sequence FROM epoch_publications WHERE epoch = ? AND topic = ? AND sequence IS NOT NULL");
 
   function epochJson(id: number): string | undefined {
     return epochById.get(id)?.decision as string | undefined;
@@ -267,6 +268,10 @@ export function openLedger(path: string, team: ReadonlySet<string>, independent:
       return decision ? JSON.parse(decision) as EpochDecision : undefined;
     },
     epochJson,
+    epochPublication(epoch: number, topic: string) {
+      const row = epochPublication.get(epoch, topic);
+      return row ? { topic, sequence: row.sequence as string } : null;
+    },
     birth(id: number) {
       const row = getBirth.get(id);
       return row ? { ...birth(row), signed: row.signed as Uint8Array } : undefined;

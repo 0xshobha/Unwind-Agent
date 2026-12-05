@@ -68,3 +68,10 @@ export type FleetRetirement = {
   consensusTimestamp: string;
   sweptTinybar: string;
 };
+
+export type FleetSnapshot = {
+  decision: EpochDecision | null;
+  births: FleetBirth[];
+  retirements: FleetRetirement[];
+  epochPublication: { topic: string; sequence: string } | null;
+};

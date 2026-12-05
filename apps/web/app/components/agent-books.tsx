@@ -1,15 +1,12 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import type { EpochDecision, FleetBirth, FleetRetirement, LedgerSnapshot } from "../../../../src/contracts";
+import type { FleetSnapshot, LedgerSnapshot } from "../../../../src/contracts";
 import { hbar, request } from "./api";
 
 type Result = {
   ledger: LedgerSnapshot | null;
-  decision: EpochDecision | null;
-  births: FleetBirth[];
-  retirements: FleetRetirement[];
-  fleetUnavailable: boolean;
+  fleet: FleetSnapshot | null;
 };
 
 export function AgentBooks() {
@@ -21,15 +18,12 @@ export function AgentBooks() {
     let cancelled = false;
     void Promise.allSettled([
       request<LedgerSnapshot>("/api/ledger"),
-      request<{ decision: EpochDecision | null; births?: FleetBirth[]; retirements?: FleetRetirement[] }>("/api/fleet"),
+      request<FleetSnapshot>("/api/fleet"),
     ]).then(([ledger, fleet]) => {
       if (cancelled) return;
       setResult({
         ledger: ledger.status === "fulfilled" ? ledger.value : null,
-        births: fleet.status === "fulfilled" ? fleet.value.births ?? [] : [],
-        retirements: fleet.status === "fulfilled" ? fleet.value.retirements ?? [] : [],
-        decision: fleet.status === "fulfilled" ? fleet.value.decision : null,
-        fleetUnavailable: fleet.status === "rejected",
+        fleet: fleet.status === "fulfilled" ? fleet.value : null,
       });
       setLoading(false);
     });
@@ -37,10 +31,12 @@ export function AgentBooks() {
   }, [generation]);
 
   const ledger = result?.ledger;
-  const decision = result?.decision;
+  const fleet = result?.fleet;
+  const decision = fleet?.decision;
+  const publication = fleet?.epochPublication;
   const entries = ledger?.entries ?? [];
-  const births = result?.births ?? [];
-  const retirements = result?.retirements ?? [];
+  const births = fleet?.births ?? [];
+  const retirements = fleet?.retirements ?? [];
   const totals = [
     ["External revenue", ledger?.externalRevenueTinybar],
     ["External input cost", ledger?.externalCostTinybar],
@@ -93,20 +89,32 @@ export function AgentBooks() {
           {decision && <span className="network">Epoch {decision.epoch}</span>}
         </div>
         {decision ? (
-          <div className="scroll">
-            <table>
-              <thead><tr><th scope="col">Agent</th><th scope="col">Decision</th><th scope="col">Next quote</th><th scope="col">Reason</th></tr></thead>
-              <tbody>{decision.accounts.map((agent) => (
-                <tr key={agent.account}>
-                  <td>{agent.label}</td>
-                  <td>{agent.action === "pause" ? "Pause" : "Continue"}</td>
-                  <td>{hbar(agent.nextPriceTinybar)}</td>
-                  <td>{agent.reason}</td>
-                </tr>
-              ))}</tbody>
-            </table>
-          </div>
-        ) : <p role="status">{loading ? "Loading fleet decisions…" : result?.fleetUnavailable ? "Could not load fleet decisions." : "The selector has not recorded an epoch yet."}</p>}
+          <>
+            <ul className="evidence" aria-label="Epoch evidence">
+              <li><a href={`/api/fleet/epochs/${decision.epoch}`} target="_blank" rel="noopener noreferrer">Decision JSON</a></li>
+              <li>{publication ? (
+                <a href={`https://testnet.mirrornode.hedera.com/api/v1/topics/${encodeURIComponent(publication.topic)}/messages/${encodeURIComponent(publication.sequence)}`}
+                  target="_blank" rel="noopener noreferrer">HCS message #{publication.sequence}</a>
+              ) : "No HCS message recorded"}</li>
+            </ul>
+            <div className="scroll">
+              <table>
+                <thead><tr><th scope="col">Agent</th><th scope="col">Decision</th><th scope="col">Next quote</th><th scope="col">External revenue</th><th scope="col">Input costs</th><th scope="col">Balance</th><th scope="col">Reason</th></tr></thead>
+                <tbody>{decision.accounts.map((agent) => (
+                  <tr key={agent.account}>
+                    <td>{agent.label}</td>
+                    <td>{agent.action === "pause" ? "Pause" : "Continue"}</td>
+                    <td>{hbar(agent.nextPriceTinybar)}</td>
+                    <td>{hbar(agent.revenueTinybar)}</td>
+                    <td>{hbar(agent.costTinybar)}</td>
+                    <td>{hbar(agent.balanceTinybar)}</td>
+                    <td>{agent.reason}</td>
+                  </tr>
+                ))}</tbody>
+              </table>
+            </div>
+          </>
+        ) : <p role="status">{loading ? "Loading fleet decisions…" : !fleet ? "Could not load fleet decisions. Refresh to retry." : "The selector has not recorded an epoch yet."}</p>}
         {decision?.childCandidate && !births.some((birth) => birth.epoch === decision.epoch) && (
           <p>Child proposed for parent {decision.childCandidate.parent} with a seed of {hbar(decision.childCandidate.seedTinybar)}.</p>
         )}
