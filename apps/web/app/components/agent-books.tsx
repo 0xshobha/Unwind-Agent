@@ -1,12 +1,13 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import type { EpochDecision, LedgerSnapshot } from "../../../../src/contracts";
+import type { EpochDecision, FleetBirth, LedgerSnapshot } from "../../../../src/contracts";
 import { hbar, request } from "./api";
 
 type Result = {
   ledger: LedgerSnapshot | null;
   decision: EpochDecision | null;
+  births: FleetBirth[];
   fleetUnavailable: boolean;
 };
 
@@ -19,11 +20,12 @@ export function AgentBooks() {
     let cancelled = false;
     void Promise.allSettled([
       request<LedgerSnapshot>("/api/ledger"),
-      request<{ decision: EpochDecision | null }>("/api/fleet"),
+      request<{ decision: EpochDecision | null; births?: FleetBirth[] }>("/api/fleet"),
     ]).then(([ledger, fleet]) => {
       if (cancelled) return;
       setResult({
         ledger: ledger.status === "fulfilled" ? ledger.value : null,
+        births: fleet.status === "fulfilled" ? fleet.value.births ?? [] : [],
         decision: fleet.status === "fulfilled" ? fleet.value.decision : null,
         fleetUnavailable: fleet.status === "rejected",
       });
@@ -35,6 +37,7 @@ export function AgentBooks() {
   const ledger = result?.ledger;
   const decision = result?.decision;
   const entries = ledger?.entries ?? [];
+  const births = result?.births ?? [];
   const totals = [
     ["External revenue", ledger?.externalRevenueTinybar],
     ["External input cost", ledger?.externalCostTinybar],
@@ -101,6 +104,28 @@ export function AgentBooks() {
             </table>
           </div>
         ) : <p role="status">{loading ? "Loading fleet decisions…" : result?.fleetUnavailable ? "Could not load fleet decisions." : "The selector has not recorded an epoch yet."}</p>}
+        {decision?.childCandidate && !births.some((birth) => birth.epoch === decision.epoch) && (
+          <p>Child proposed for parent {decision.childCandidate.parent} with a seed of {hbar(decision.childCandidate.seedTinybar)}.</p>
+        )}
+        {births.length > 0 && (
+          <div className="scroll">
+            <table>
+              <caption>Parent-funded births</caption>
+              <thead><tr><th scope="col">Child</th><th scope="col">Parent</th><th scope="col">Seed</th><th scope="col">Status</th></tr></thead>
+              <tbody>{births.map((birth) => (
+                <tr key={birth.epoch}>
+                  <td>{birth.label}</td>
+                  <td>{birth.parent}</td>
+                  <td>{hbar(birth.seedTinybar)}</td>
+                  <td>{birth.consensusTimestamp && birth.account ? (
+                    <a href={`https://hashscan.io/testnet/transaction/${encodeURIComponent(birth.consensusTimestamp)}`}
+                      target="_blank" rel="noopener noreferrer">{birth.account}</a>
+                  ) : "Pending Mirror Node"}</td>
+                </tr>
+              ))}</tbody>
+            </table>
+          </div>
+        )}
       </section>
     </>
   );

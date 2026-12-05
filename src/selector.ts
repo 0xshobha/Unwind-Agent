@@ -1,3 +1,4 @@
+import { birthFeeCap } from "./birth-policy.ts";
 import type { EpochDecision } from "./contracts.ts";
 
 export const epochSeconds = 3 * 60 * 60;
@@ -41,7 +42,10 @@ export function selectEpoch(
   }
   const paused = new Set(rank.slice().reverse().filter(({ account }) => atRisk.has(account))
     .slice(0, Math.max(0, rank.length - 2)).map(({ account }) => account));
-  const eligible = rank.find((agent) => !paused.has(agent.account) && profit(agent) >= seed && agent.balance >= seed + agent.costs * 2n);
+  const birthCost = seed + birthFeeCap;
+  const eligible = rank.find((agent) =>
+    !paused.has(agent.account) && profit(agent) >= birthCost && agent.balance >= birthCost + agent.costs * 2n
+  );
 
   return {
     epoch,

@@ -2,9 +2,10 @@ import { existsSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { isAbsolute, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { AccountCreateTransaction, Client, Hbar, PrivateKey, TopicCreateTransaction, Transaction } from "@hiero-ledger/sdk";
+import { birthFeeCap } from "./birth-policy.ts";
 import { isEntityId } from "./token-report.ts";
 
-const feeCap = Hbar.fromTinybars("3000000");
+const ledgerTopicFeeCap = 100_000_000n;
 const startingBalance = Hbar.fromTinybars("100000000");
 const mirror = "https://testnet.mirrornode.hedera.com/api/v1";
 
@@ -46,7 +47,7 @@ async function createAgent(client: Client, key: PrivateKey, role: string, payer:
     .setInitialBalance(startingBalance)
     .setAccountMemo(`Clade testnet ${role}`)
     .setMaxAutomaticTokenAssociations(1)
-    .setMaxTransactionFee(feeCap)
+    .setMaxTransactionFee(Hbar.fromTinybars(String(birthFeeCap)))
     .execute(client);
   const receipt = await response.getReceipt(client);
   if (!receipt.accountId) throw new Error("No testnet account ID returned");
@@ -65,7 +66,7 @@ async function createTopic(client: Client, payerKey: PrivateKey, directory: stri
     const transaction = await new TopicCreateTransaction()
       .setTopicMemo("Clade testnet verified ledger")
       .setSubmitKey(payerKey.publicKey)
-      .setMaxTransactionFee(feeCap)
+      .setMaxTransactionFee(Hbar.fromTinybars(String(ledgerTopicFeeCap)))
       .freezeWith(client)
       .sign(payerKey);
     writeOnce(signedPath, transaction.toBytes());
@@ -119,7 +120,8 @@ async function bootstrap() {
   const quant = freshKey(directory, "quant");
   const forge = freshKey(directory, "forge");
   const [existingQuant, existingForge] = await Promise.all([onMirror(quant), onMirror(forge)]);
-  const required = Number(!existingQuant) * 100_000_000 + Number(!existingForge) * 100_000_000 + 9_000_000;
+  const required = Number((BigInt(!existingQuant) + BigInt(!existingForge)) *
+    (100_000_000n + birthFeeCap) + (existsSync(join(directory, "ledger-topic.txt")) ? 0n : ledgerTopicFeeCap));
   if (!Number.isSafeInteger(payer.balance) || payer.balance < required) {
     throw new Error("Testnet payer has insufficient mirrored HBAR for the remaining setup");
   }

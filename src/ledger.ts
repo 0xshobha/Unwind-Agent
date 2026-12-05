@@ -1,4 +1,4 @@
-import type { EpochDecision, LedgerEntry, LedgerSnapshot, Settlement } from "./contracts.ts";
+import type { EpochDecision, FleetBirth, LedgerEntry, LedgerSnapshot, Settlement } from "./contracts.ts";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -76,6 +76,18 @@ export function openLedger(path: string, team: ReadonlySet<string>, independent:
       epoch INTEGER PRIMARY KEY,
       decision TEXT NOT NULL
     ) STRICT;
+    CREATE TABLE IF NOT EXISTS fleet_births (
+      epoch INTEGER PRIMARY KEY REFERENCES selector_epochs(epoch),
+      label TEXT NOT NULL UNIQUE,
+      parent TEXT NOT NULL,
+      wallet TEXT NOT NULL UNIQUE,
+      seed TEXT NOT NULL,
+      price TEXT NOT NULL,
+      tx TEXT NOT NULL UNIQUE,
+      signed BLOB NOT NULL,
+      account TEXT UNIQUE,
+      consensus_timestamp TEXT
+    ) STRICT;
     CREATE TABLE IF NOT EXISTS daily_budget (
       bucket TEXT NOT NULL,
       day TEXT NOT NULL,
@@ -121,6 +133,28 @@ export function openLedger(path: string, team: ReadonlySet<string>, independent:
   const latestEpoch = db.prepare("SELECT decision FROM selector_epochs ORDER BY epoch DESC LIMIT 1");
   const recordEpoch = db.prepare("INSERT INTO selector_epochs VALUES (?, ?) ON CONFLICT(epoch) DO NOTHING");
 
+  const epochById = db.prepare("SELECT decision FROM selector_epochs WHERE epoch = ?");
+  const addBirth = db.prepare(`
+    INSERT INTO fleet_births (epoch, label, parent, wallet, seed, price, tx, signed)
+    SELECT ?, ?, ?, ?, ?, ?, ?, ? FROM selector_epochs WHERE epoch = ?
+    ON CONFLICT(epoch) DO NOTHING
+  `);
+  const getBirth = db.prepare("SELECT * FROM fleet_births WHERE epoch = ?");
+  const listBirths = db.prepare("SELECT * FROM fleet_births ORDER BY epoch DESC LIMIT 30");
+  const confirmBirth = db.prepare(`
+    UPDATE fleet_births SET account = ?, consensus_timestamp = ?
+    WHERE epoch = ? AND tx = ? AND account IS NULL
+  `);
+
+  function birth(row: Record<string, unknown>): FleetBirth {
+    return {
+      epoch: row.epoch as number, label: row.label as string, parent: row.parent as string,
+      wallet: row.wallet as string, seedTinybar: row.seed as string, priceTinybar: row.price as string,
+      transaction: row.tx as string, account: row.account as string | null,
+      consensusTimestamp: row.consensus_timestamp as string | null,
+    };
+  }
+
   function classify(from: string, to: string, kind: Settlement["kind"]): LedgerEntry["classification"] {
     const counterparty = kind === "revenue" ? from : to;
     return team.has(counterparty) ? "team" : independent.has(counterparty) ? "independent" : "unclassified";
@@ -144,6 +178,25 @@ export function openLedger(path: string, team: ReadonlySet<string>, independent:
     latestEpoch() {
       const row = latestEpoch.get();
       return row ? JSON.parse(row.decision as string) as EpochDecision : undefined;
+    },
+    epoch(id: number) {
+      const row = epochById.get(id);
+      return row ? JSON.parse(row.decision as string) as EpochDecision : undefined;
+    },
+    birth(id: number) {
+      const row = getBirth.get(id);
+      return row ? { ...birth(row), signed: row.signed as Uint8Array } : undefined;
+    },
+    births() {
+      return listBirths.all().map(birth);
+    },
+    prepareBirth(item: Omit<FleetBirth, "account" | "consensusTimestamp">, signed: Uint8Array) {
+      return addBirth.run(item.epoch, item.label, item.parent, item.wallet, item.seedTinybar, item.priceTinybar,
+        normalizeTransactionId(item.transaction), signed, item.epoch).changes === 1;
+    },
+    confirmBirth(epoch: number, tx: string, account: string, timestamp: string) {
+      if (!isEntityId(account) || account === "0.0.0" || !timestampPattern.test(timestamp)) throw new Error("Invalid account birth evidence");
+      return confirmBirth.run(account, timestamp, epoch, normalizeTransactionId(tx)).changes === 1;
     },
     recordEpoch(decision: EpochDecision) {
       return recordEpoch.run(decision.epoch, JSON.stringify(decision)).changes === 1;

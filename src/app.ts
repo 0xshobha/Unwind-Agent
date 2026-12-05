@@ -116,7 +116,7 @@ export async function createCladeService(env: NodeJS.ProcessEnv, dependencies: {
 
   app.get("/api/fleet", (_request, response) => {
     response.set("Cache-Control", "no-store");
-    response.json({ decision: selector.latestEpoch() ?? null });
+    response.json({ decision: selector.latestEpoch() ?? null, births: selector.births() });
   });
 
   function quantDecision() {

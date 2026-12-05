@@ -1,3 +1,4 @@
+import { birthFeeCap } from "../src/birth-policy.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { selectEpoch, type AgentEconomics } from "../src/selector.ts";
@@ -18,10 +19,10 @@ test("selector waits for consecutive epochs and preserves a two-agent floor", ()
 });
 
 test("a proposed child requires profit funding and remaining runway", () => {
-  const winner = { ...agents[0]!, revenue: 12n, costs: 2n, balance: 14n, externalOrders: 3 };
+  const winner = { ...agents[0]!, revenue: birthFeeCap + 12n, costs: 2n, balance: birthFeeCap + 14n, externalOrders: 3 };
   const result = selectEpoch(10, [winner, ...agents.slice(1)], undefined, 10n);
   assert.equal(result.childCandidate?.parent, winner.account);
   assert.equal(result.accounts[0]?.nextPriceTinybar, "11");
-  const insufficient = selectEpoch(10, [{ ...winner, balance: 13n }, ...agents.slice(1)], undefined, 10n);
+  const insufficient = selectEpoch(10, [{ ...winner, balance: birthFeeCap + 13n }, ...agents.slice(1)], undefined, 10n);
   assert.equal(insufficient.childCandidate, null);
 });

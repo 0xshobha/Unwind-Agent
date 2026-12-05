@@ -46,3 +46,15 @@ export type EpochDecision = {
   }[];
   childCandidate: { parent: string; priceTinybar: string; seedTinybar: string } | null;
 };
+
+export type FleetBirth = {
+  epoch: number;
+  label: string;
+  parent: string;
+  wallet: string;
+  seedTinybar: string;
+  priceTinybar: string;
+  transaction: string;
+  account: string | null;
+  consensusTimestamp: string | null;
+};
