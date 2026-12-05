@@ -21,6 +21,7 @@ test("x402 reports recognize each settlement once, including an interrupted faci
   let loseReceipt = false;
   let recoveringId: string | undefined;
   let recoveringTimestamp: string | undefined;
+  let reportName = "Fixture";
   const facilitator: FacilitatorClient = {
     async getSupported() {
       return { kinds: [{ x402Version: 2, scheme: "exact", network: "hedera:testnet", extra: { feePayer: payer } }], extensions: [], signers: {} };
@@ -53,7 +54,7 @@ test("x402 reports recognize each settlement once, including an interrupted faci
     facilitator,
     mirrorFetch: async (url) => {
       if (String(url).endsWith(`/tokens/${tokenId}`)) return Response.json({
-        token_id: tokenId, name: "Fixture", symbol: "FIX", type: "FUNGIBLE_COMMON",
+        token_id: tokenId, name: reportName, symbol: "FIX", type: "FUNGIBLE_COMMON",
         deleted: false, pause_status: "NOT_APPLICABLE", freeze_default: false,
         admin_key: null, pause_key: null, freeze_key: null, kyc_key: null, wipe_key: null,
         supply_key: null, fee_schedule_key: null,
@@ -163,7 +164,11 @@ test("x402 reports recognize each settlement once, including an interrupted faci
     assert.equal((await csv.text()).split("\r\n")[1],
       `${transaction},revenue,${amount},independent,${verified.entries[0].consensusTimestamp},`);
 
-    const newBody = (await (await prepare(payer)).json()).body as string;
+    const preparedRecovery = await prepare(payer);
+    const setCookie = preparedRecovery.headers.get("set-cookie");
+    assert.match(setCookie ?? "", /^__Host-clade-receipt=[a-f0-9]{64};.*HttpOnly.*Secure.*SameSite=Strict/i);
+    const cookie = setCookie!.split(";")[0]!;
+    const newBody = (await preparedRecovery.json()).body as string;
     recoveringId = await verifyPreparedPayment(newBody, from, offer);
     const retryUnsigned = Transaction.fromBytes(proto.TransactionList.encode({ transactionList: [{
       signedTransactionBytes: proto.SignedTransaction.encode({ bodyBytes: Buffer.from(newBody, "base64") }).finish(),
@@ -174,13 +179,17 @@ test("x402 reports recognize each settlement once, including an interrupted faci
     const retrySignature = await paymentSignature(challenge, offer, newBody,
       Buffer.from(proto.SignatureMap.encode(retryMap!).finish()).toString("base64"));
     loseReceipt = true;
-    const interrupted = await fetch(endpoint, { headers: { Accept: "application/json", "Payment-Signature": retrySignature } });
+    const interrupted = await fetch(endpoint, { headers: { Accept: "application/json", "Payment-Signature": retrySignature, Cookie: cookie } });
     loseReceipt = false;
     assert.equal(interrupted.ok, false);
     assert.equal(settled, 2);
     const recoveryUrl = `${base}/api/ledger/settlements/${encodeURIComponent(recoveringId)}`;
+    const reportRecovery = `${base}/api/wallet/report/${encodeURIComponent(recoveringId)}`;
     assert.deepEqual(await (await fetch(recoveryUrl)).json(), { transaction: recoveringId, consensusTimestamp: null });
+    assert.equal((await fetch(reportRecovery)).status, 404);
+    assert.equal((await fetch(reportRecovery, { headers: { Cookie: cookie } })).status, 202);
     assert.equal((await ledger()).entries.length, 1);
+    reportName = "Later metadata";
     recoveringTimestamp = `${Math.floor(Date.now() / 1000)}.123456789`;
     await service.reconcile();
     await service.reconcile();
@@ -189,6 +198,14 @@ test("x402 reports recognize each settlement once, including an interrupted faci
     assert.equal(recoveredLedger.entries.length, 2);
     assert.equal(recoveredLedger.externalRevenueTinybar, String(amount * 2));
     assert.equal(recoveredLedger.externalPayerCount, 1);
+    const wrongCookie = `__Host-clade-receipt=${"f".repeat(64)}`;
+    assert.equal((await fetch(reportRecovery, { headers: { Cookie: wrongCookie } })).status, 404);
+    const recoveredReport = await fetch(reportRecovery, { headers: { Cookie: cookie } });
+    assert.equal(recoveredReport.status, 200);
+    assert.equal(recoveredReport.headers.get("cache-control"), "private, no-store");
+    const savedReport = await recoveredReport.json();
+    assert.equal(savedReport.tokenId, tokenId);
+    assert.equal(savedReport.name, "Fixture");
     assert.equal(settled, 2);
   } finally {
     await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));

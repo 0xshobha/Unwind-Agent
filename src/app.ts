@@ -1,6 +1,7 @@
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
+import { decodePaymentSignatureHeader } from "@x402/core/http";
 import { HTTPFacilitatorClient, x402HTTPResourceServer, x402ResourceServer, type FacilitatorClient, type RoutesConfig } from "@x402/core/server";
 import { paymentMiddlewareFromHTTPServer } from "@x402/express";
 import { ExactHederaScheme } from "@x402/hedera/exact/server";
@@ -11,10 +12,23 @@ import { ledgerCsv } from "./ledger-csv.ts";
 import { hbarCloses, makeForecast, marketSource } from "./forecast.ts";
 import type { FleetSnapshot } from "./contracts.ts";
 import { createInference, factsFromReport, parseFacts, parseSignal } from "./inference.ts";
-import { openLedger, parseAccountList, summarizeLedgers, type LedgerEntries } from "./ledger.ts";
+import { normalizeTransactionId, openLedger, parseAccountList, summarizeLedgers, type LedgerEntries } from "./ledger.ts";
 import { inferencePriceFloor } from "./selector.ts";
 import { getTokenReport, isEntityId, TokenReportError } from "./token-report.ts";
 import { unsignedWalletPayment, walletRelay } from "./wallet-payment.ts";
+
+const receiptCookie = "__Host-clade-receipt";
+const receiptLifetimeMs = 24 * 60 * 60 * 1000;
+
+function receiptSession(cookie: string | undefined) {
+  const value = cookie?.split(";").map((item) => item.trim()).find((item) => item.startsWith(`${receiptCookie}=`))
+    ?.slice(receiptCookie.length + 1);
+  return value && /^[a-f0-9]{64}$/.test(value) ? value : undefined;
+}
+
+function receiptHash(session: string) {
+  return createHash("sha256").update(session).digest("hex");
+}
 
 export async function createCladeService(env: NodeJS.ProcessEnv, dependencies: {
   facilitator?: FacilitatorClient;
@@ -338,6 +352,25 @@ export async function createCladeService(env: NodeJS.ProcessEnv, dependencies: {
       app.get("/api/wallet", (_request, response) => {
         response.set("Cache-Control", "no-store").json({ projectId: walletProject, recipient: payTo });
       });
+      app.get("/api/wallet/report/:transaction", (request, response) => {
+        response.set("Cache-Control", "private, no-store");
+        const session = receiptSession(request.get("cookie"));
+        let transaction: string;
+        try { transaction = normalizeTransactionId(request.params.transaction); } catch {
+          response.status(400).json({ error: "Enter a Hedera testnet transaction ID" });
+          return;
+        }
+        const recovery = session && ledger.recoverWalletReport(transaction, receiptHash(session));
+        if (!recovery) {
+          response.status(404).json({ error: "No recoverable report for this payment in this browser" });
+          return;
+        }
+        if (!recovery.report) {
+          response.status(202).json({ error: "Waiting for Mirror Node to verify the payment" });
+          return;
+        }
+        response.json(recovery.report);
+      });
       app.post("/api/wallet/prepare", async (request, response) => {
         if (!allowAgent(response, "Quant")) return;
         const { buyer, tokenId, amount, recipient, feePayer } = request.body ?? {};
@@ -353,6 +386,10 @@ export async function createCladeService(env: NodeJS.ProcessEnv, dependencies: {
           return;
         }
         await getTokenReport(tokenId, dependencies.mirrorFetch);
+        const session = receiptSession(request.get("cookie")) ?? randomBytes(32).toString("hex");
+        response.cookie(receiptCookie, session, {
+          httpOnly: true, secure: true, sameSite: "strict", path: "/", maxAge: receiptLifetimeMs,
+        });
         response.set("Cache-Control", "no-store").json({ body: unsignedWalletPayment({ buyer, recipient, feePayer, amount }) });
       });
     }
@@ -375,8 +412,18 @@ export async function createCladeService(env: NodeJS.ProcessEnv, dependencies: {
   }
 
   app.get(route, async (request, response) => {
+    const report = await getTokenReport(request.params.tokenId, dependencies.mirrorFetch);
+    const session = walletProject && receiptSession(request.get("cookie"));
+    const header = session && request.get("payment-signature");
+    if (session && header && payTo) {
+      const { accepted, payload } = decodePaymentSignatureHeader(header);
+      if (accepted.network === "hedera:testnet" && accepted.asset === "0.0.0") {
+        const payment = walletRelay(payload.transaction, payTo, accepted.amount, accepted.extra?.feePayer);
+        if (payment) ledger.saveWalletReport(payment, receiptHash(session), report, receiptLifetimeMs);
+      }
+    }
     response.set("Cache-Control", "no-store");
-    response.json(await getTokenReport(request.params.tokenId, dependencies.mirrorFetch));
+    response.json(report);
   });
 
   if (provider) app.post(forgeRoute, async (_request, response) => {

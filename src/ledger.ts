@@ -1,4 +1,4 @@
-import type { EpochDecision, FleetBirth, FleetBootstrap, FleetRetirement, LedgerEntry, LedgerSnapshot, Settlement, TreasurySettlement, TreasurySwapFailure, WalletRelay } from "./contracts.ts";
+import type { EpochDecision, FleetBirth, FleetBootstrap, FleetRetirement, LedgerEntry, LedgerSnapshot, Settlement, TokenReport, TreasurySettlement, TreasurySwapFailure, WalletRelay } from "./contracts.ts";
 import { createHash } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
@@ -133,6 +133,16 @@ export function openLedger(path: string, team: ReadonlySet<string>, independent:
       valid_through INTEGER NOT NULL,
       attempted_at INTEGER NOT NULL DEFAULT 0
     ) STRICT;
+    CREATE TABLE IF NOT EXISTS wallet_reports (
+      tx TEXT PRIMARY KEY,
+      session_hash TEXT NOT NULL,
+      sender TEXT NOT NULL,
+      recipient TEXT NOT NULL,
+      tinybar TEXT NOT NULL,
+      expires_at INTEGER NOT NULL,
+      report TEXT NOT NULL
+    ) STRICT;
+    CREATE INDEX IF NOT EXISTS wallet_reports_expiry ON wallet_reports(expires_at);
     CREATE TABLE IF NOT EXISTS selector_epochs (
       epoch INTEGER PRIMARY KEY,
       decision TEXT NOT NULL
@@ -298,6 +308,14 @@ export function openLedger(path: string, team: ReadonlySet<string>, independent:
     WHERE valid_start < ? AND valid_through >= ? ORDER BY attempted_at`);
   const checkRelay = db.prepare("UPDATE wallet_relays SET attempted_at = ? WHERE tx = ?");
   const clearRelay = db.prepare("DELETE FROM wallet_relays WHERE tx = ?");
+  const saveWalletReport = db.prepare("INSERT INTO wallet_reports VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING");
+  const pruneWalletReports = db.prepare("DELETE FROM wallet_reports WHERE expires_at <= ?");
+  const getWalletReport = db.prepare(`
+    SELECT r.report, s.consensus_timestamp FROM wallet_reports r
+    LEFT JOIN settlements s ON s.tx = r.tx AND s.sender = r.sender AND s.recipient = r.recipient
+      AND s.tinybar = r.tinybar AND s.kind = 'revenue'
+    WHERE r.tx = ? AND r.session_hash = ? AND r.expires_at > ?
+  `);
 
   const reserve = db.prepare(`
     INSERT INTO daily_budget (bucket, day, used) VALUES (?, ?, ?)
@@ -562,6 +580,19 @@ export function openLedger(path: string, team: ReadonlySet<string>, independent:
           existing.valid_start !== item.validStart || existing.valid_through !== item.validThrough) {
         throw new Error("Conflicting wallet relay details for an existing transaction");
       }
+    },
+    saveWalletReport(payment: WalletRelay, sessionHash: string, report: TokenReport, lifetimeMs: number, now = Date.now()) {
+      atomic(() => {
+        if (getOne.get(payment.transaction) || Math.floor(now / 1000) > payment.validThrough) return;
+        pruneWalletReports.run(now);
+        saveWalletReport.run(payment.transaction, sessionHash, payment.from, payment.to, payment.amountTinybar,
+          now + lifetimeMs, JSON.stringify(report));
+      });
+    },
+    recoverWalletReport(transaction: string, sessionHash: string, now = Date.now()) {
+      const row = getWalletReport.get(transaction, sessionHash, now);
+      if (!row) return;
+      return row.consensus_timestamp ? { report: JSON.parse(row.report as string) as TokenReport } : { report: null };
     },
     pendingEnsPrices() {
       return ensPrices.all().map((row) => ({

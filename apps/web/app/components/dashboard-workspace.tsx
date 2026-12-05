@@ -26,7 +26,7 @@ export function DashboardWorkspace() {
   return (
     <>
       <AgentBooks transaction={transaction} />
-      <TokenReport onPaymentAttempt={trackPayment} />
+      <TokenReport onPaymentAttempt={trackPayment} trackedTransaction={transaction} />
     </>
   );
 }

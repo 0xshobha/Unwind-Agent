@@ -9,9 +9,12 @@ type ReportState =
   | { status: "idle" | "pending" }
   | { status: "notice"; message: string }
   | { status: "quote"; challenge: PaymentRequired; tokenId: string; config: NonNullable<Awaited<ReturnType<typeof walletConfig>>> }
-  | { status: "success"; report: Report; transaction?: string };
+  | { status: "success"; report: Report; transaction?: string; verified?: boolean };
 
-export function TokenReport({ onPaymentAttempt }: { onPaymentAttempt: (transaction: string) => void }) {
+export function TokenReport({ onPaymentAttempt, trackedTransaction }: {
+  onPaymentAttempt: (transaction: string) => void;
+  trackedTransaction?: string;
+}) {
   const [state, setState] = useState<ReportState>({ status: "idle" });
   const [walletBusy, setWalletBusy] = useState(false);
 
@@ -47,6 +50,24 @@ export function TokenReport({ onPaymentAttempt }: { onPaymentAttempt: (transacti
     }
   }
 
+  async function recover(transaction: string) {
+    setState({ status: "pending" });
+    try {
+      const response = await fetch(`/api/wallet/report/${encodeURIComponent(transaction)}`, {
+        cache: "no-store", signal: AbortSignal.timeout(8000),
+      });
+      if (response.status === 200) {
+        setState({ status: "success", report: await response.json(), transaction, verified: true });
+        return;
+      }
+      const message = response.status === 202 ? "The report will be available after Mirror Node verifies the payment." :
+        response.status === 404 ? "No recoverable report for this payment in this browser." : "Could not recover the report. Try again.";
+      setState({ status: "notice", message });
+    } catch {
+      setState({ status: "notice", message: "Could not recover the report. Try again." });
+    }
+  }
+
   const report = state.status === "success" ? state.report : null;
   const findings = report ? [...report.restrictions, ...report.controls.map(({ capability }) => capability)] : [];
   const pending = state.status === "pending";
@@ -61,6 +82,9 @@ export function TokenReport({ onPaymentAttempt }: { onPaymentAttempt: (transacti
           <button disabled={pending || walletBusy}>Get report</button>
         </div>
       </form>
+      {trackedTransaction && !(state.status === "success" && state.transaction === trackedTransaction) && (
+        <button type="button" disabled={pending || walletBusy} onClick={() => void recover(trackedTransaction)}>Recover paid report</button>
+      )}
       <p role="status" className="report-status">
         {pending ? "Requesting the report…" : state.status === "notice" ? state.message : ""}
       </p>
@@ -72,7 +96,7 @@ export function TokenReport({ onPaymentAttempt }: { onPaymentAttempt: (transacti
         <div aria-live="polite">
           <h3>{report.symbol} · {report.status}</h3>
           {state.status === "success" && state.transaction && (
-            <p>Payment settled. Matching the transfer on Mirror Node may take a moment. <a href="#settlements">View settlements</a></p>
+            <p>{state.verified ? "Payment verified on Mirror Node." : "Payment settled. Matching the transfer on Mirror Node may take a moment."} <a href="#settlements">View settlements</a></p>
           )}
           {findings.length > 0 ? <ul>{findings.map((item) => <li key={item}>{item}</li>)}</ul> :
             <p>Mirror Node reports no controls or active restrictions covered by this report.</p>}
