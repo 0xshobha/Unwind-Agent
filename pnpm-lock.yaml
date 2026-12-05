@@ -14,6 +14,9 @@ importers:
       '@x402/express':
         specifier: 2.33.0
         version: 2.33.0(ethers@6.16.0)(express@5.3.0)(typescript@5.9.3)
+      '@x402/fetch':
+        specifier: 2.33.0
+        version: 2.33.0
       '@x402/hedera':
         specifier: 2.33.0
         version: 2.33.0(protobufjs@8.6.6)
@@ -211,6 +214,9 @@ packages:
 
   '@x402/extensions@2.33.0':
     resolution: {integrity: sha512-8zpSf5ooIgUdGrS2IwmNnUS6LY/L5zqkMlu3bDwbCsTPHKFPVPs1P6S6YJEZ8KFAENVL7EBOCBEXhGhCicyKOg==}
+
+  '@x402/fetch@2.33.0':
+    resolution: {integrity: sha512-jnV0ZE8gQ7/0u6Se2EM7nszVJp0aeL1WwCLOWp/8vAglXLPyPMXJfV/xVaNbBfEiFCMKKW/85TQaKB7z7aPIUA==}
 
   '@x402/hedera@2.33.0':
     resolution: {integrity: sha512-oCW2V8qqkiizv2F9bEedsQy7E+WZOjfP9Toa/puCvxliGWgIuwcaMKGqFLSgPFaQFS6Cel37Ph9fB+3z7S9H0w==}
@@ -986,6 +992,10 @@ snapshots:
       - mppx
       - typescript
       - utf-8-validate
+
+  '@x402/fetch@2.33.0':
+    dependencies:
+      '@x402/core': 2.33.0
 
   '@x402/hedera@2.33.0(protobufjs@8.6.6)':
     dependencies:

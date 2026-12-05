@@ -20,6 +20,14 @@ curl -fsS http://127.0.0.1:4021/a/quant/tokens/0.0.1183558
 
 The server binds to loopback by default. Set `CLADE_PAY_TO` to your own Hedera testnet recipient account ID at startup to enable the x402 gate. The default quote is 0.05 HBAR (5,000,000 tinybars). Override it with `CLADE_PRICE_TINYBAR`. An unsigned request in paid mode returns HTTP 402 with a `PAYMENT-REQUIRED` header. A signed payment and settlement still need end-to-end verification. The server uses the Blocky402 testnet facilitator and requires no private key to issue quotes.
 
+For a signed testnet purchase, start the server with your recipient ID in `CLADE_PAY_TO`, then set `BUYER_ACCOUNT_ID`, `BUYER_PRIVATE_KEY` (ECDSA), `BUYER_EXPECTED_RECIPIENT`, and `BUYER_MAX_PRICE_TINYBAR` in the separate buyer process. Run:
+
+```bash
+pnpm buy http://127.0.0.1:4021/a/quant/tokens/0.0.1183558
+```
+
+The buyer pins the recipient, network, asset, and maximum spend before signing. Its transaction output comes from the facilitator receipt.
+
 ## Agentic Markets build plan
 
 ETHGlobal lists the submission deadline as **December 6, 2026 at 17:00 UTC**. The Hacker Dashboard is the submission entry point. Target **Hedera Most Profitable Agent** first. The official track requires an agent with its own Hedera account, revenue from a counterparty other than the builder, a payment for one of the agent’s inputs, and a ledger with verifiable transactions. Keep the basis for the entry pool explicit. The upstream `a3533e4` baseline contained the project design only. Confirm when project-specific work began and record it along with any reused materials. [Event rules](https://ethglobal.com/events/agenticmarkets/info/details) · [Prize requirements](https://ethglobal.com/events/agenticmarkets/prizes)
