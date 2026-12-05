@@ -1,3 +1,26 @@
+export const weibarsPerTinybar = 10_000_000_000n;
+
+export function treasuryFeeBudget(amount: bigint, balance: bigint, reserve: bigint) {
+  const budget = (balance - reserve) / 10n - amount;
+  if (budget <= 0n) throw new Error("Swap would exceed 10% of spendable treasury after preserving its reserve");
+  return budget;
+}
+
+export function treasuryGasBudget(input: {
+  gas: bigint; gasPrice: bigint; amount: bigint; balance: bigint; reserve: bigint; feeCap: bigint;
+}) {
+  const { gas, gasPrice, amount, reserve, balance, feeCap } = input;
+  if (gas <= 0n || gasPrice <= 0n) throw new Error("No valid Hedera gas estimate was returned");
+  const estimatedFee = (gas * gasPrice + weibarsPerTinybar - 1n) / weibarsPerTinybar;
+  const availableFee = treasuryFeeBudget(amount, balance, reserve);
+  const required = reserve + 10n * (amount + estimatedFee);
+  return {
+    estimatedFee, availableFee,
+    shortfall: required > balance ? required - balance : 0n,
+    overFeeCap: estimatedFee > feeCap,
+  };
+}
+
 export function guardTreasurySwap({
   amount, balance, reserve, fees, quote, minimumFloor, slippageBps,
 }: {
@@ -8,8 +31,7 @@ export function guardTreasurySwap({
     throw new Error("Treasury amounts and reserve must be positive");
   }
   if (slippageBps < 0n || slippageBps > 100n) throw new Error("Treasury slippage is capped at 1%");
-  const free = balance - reserve;
-  if (free <= 0n || amount + fees > free / 10n) {
+  if (fees > treasuryFeeBudget(amount, balance, reserve)) {
     throw new Error("Swap would exceed 10% of spendable treasury after preserving its reserve");
   }
   if (quote < minimumFloor) throw new Error("Pool quote is below the treasury's minimum output");

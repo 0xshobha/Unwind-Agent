@@ -3,7 +3,7 @@ import { privateKeyToAccount } from "viem/accounts";
 import { hederaTestnet } from "viem/chains";
 import { identityClient } from "./identity.ts";
 import { openLedger } from "./ledger.ts";
-import { guardTreasurySwap } from "./treasury-policy.ts";
+import { guardTreasurySwap, treasuryGasBudget, weibarsPerTinybar } from "./treasury-policy.ts";
 
 const router = getAddress("0x0000000000000000000000000000000000004b40");
 const factory = getAddress("0x00000000000000000000000000000000000026e7");
@@ -12,7 +12,6 @@ const path = [
   getAddress("0x0000000000000000000000000000000000003ad2"),
   getAddress("0x0000000000000000000000000000000000120f46"),
 ] as const;
-const weibarsPerTinybar = 10_000_000_000n;
 const routerAbi = parseAbi([
   "function factory() view returns (address)",
   "function getAmountsOut(uint256 amountIn, address[] path) view returns (uint256[])",
@@ -62,17 +61,23 @@ async function run() {
   const [balanceWei, block, gasPrice] = await Promise.all([
     client.getBalance({ address: owner }), client.getBlock(), client.getGasPrice(),
   ]);
+  const balance = balanceWei / weibarsPerTinybar;
   const { amountOutMin } = guardTreasurySwap({
-    amount, balance: balanceWei / weibarsPerTinybar, reserve, fees, quote, minimumFloor, slippageBps: 100n,
+    amount, balance, reserve, fees: 1n, quote, minimumFloor, slippageBps: 100n,
   });
   const deadline = block.timestamp + 90n;
   const simulation = await simulate(owner, amountOutMin, deadline);
   const gasEstimate = await client.estimateContractGas(simulation.request);
   const gas = (gasEstimate * 120n + 99n) / 100n;
-  if (gas * gasPrice > fees * weibarsPerTinybar) throw new Error("Gas quote exceeds treasury fee allowance");
+  const budget = treasuryGasBudget({ gas, gasPrice, amount, balance, reserve, feeCap: fees });
+  const blocked = budget.overFeeCap || budget.shortfall > 0n;
 
-  console.log(JSON.stringify({ ...planView, owner, reserve: String(reserve), minSauceAtomic: String(amountOutMin),
-    deadline: String(deadline), gas: String(gas), gasPrice: String(gasPrice), state: "simulated" }, null, 2));
+  console.log(JSON.stringify({ ...planView, owner, reserveTinybar: String(reserve), minSauceAtomic: String(amountOutMin),
+    deadline: String(deadline), gas: String(gas), gasPrice: String(gasPrice), balanceTinybar: String(balance),
+    estimatedFeeTinybar: String(budget.estimatedFee), availableFeeTinybar: String(budget.availableFee),
+    feeCapTinybar: String(fees), fundingShortfallTinybar: String(budget.shortfall), overFeeCap: budget.overFeeCap,
+    state: blocked ? "blocked" : "simulated" }, null, 2));
+  if (blocked) throw new Error("The padded gas estimate exceeds the fee cap or the 10% spending limit");
   if (mode !== "--send") return;
 
   const key = process.env.CLADE_TREASURY_PRIVATE_KEY;
