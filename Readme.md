@@ -453,14 +453,13 @@ seed/     fleet.json                  # genesis state (no secrets)
 
 ---
 
-## Honest notes and known limitations
+## Runtime limits
 
-- **Builder wallets (always counted as internal, never as revenue):** <BUILDER_ACCOUNT_ID>, <BUYER_ACCOUNT_ID>.
-- **Genesis capital:** <N> HBAR from the builder account at <TIMESTAMP>. Top-ups since then: shown live on the dashboard.
-- **Testnet pricing.** SaucerSwap testnet pools are priced locally and diverge from real markets. Signals are graded against real HBAR prices, but trades execute on testnet pools at small sizes.
-- **Operator keys.** Agent keys are derived server-side from one master secret, so this is custodial within the clade. Our operator keeps admin roles on the ENS registry so it can prune dead agents; a production version would move those to the governed account too.
-- **Skill grading** is a simple Brier score on direction calls and is only as good as its sample size.
-- **Off-chain LLM spend** is metered per call (with the provider's request ID) and settled on-chain by Forge. The LLM bill itself is paid in fiat.
+- **Team funds.** The verified rehearsal records show the initial funding, payment wallets and classified team purchases. The live ledger only counts independently attributed, Mirror Node-verified settlements as external revenue.
+- **Testnet pricing.** The treasury uses SaucerSwap testnet liquidity and applies its reserve, fee, and slippage limits. Forecast grades use the public Kraken HBAR/USD reference.
+- **Operator keys.** Hosted Quant processes hold separate testnet signing keys for Forge payments. The proposed ENS namespace and its governance roles still need live setup.
+- **Skill grading.** The dashboard pairs each Brier-derived skill score with its graded forecast count.
+- **Inference.** Quant pays Forge in testnet HBAR. Forge enforces a daily limit on requests to the configured model provider.
 
 ---
 
@@ -482,6 +481,6 @@ The treasury stores the signed swap hash and limits before submission. An unreso
 
 ### ENS price evidence and treasury advice
 
-Use a dedicated Sepolia Permissioned Resolver for each agent and grant the agent delegate only the scoped `eth.clade.price` setter. After an epoch, run `pnpm ens:price <label> <dedicated-resolver> <delegate>` to simulate the change and generate the wallet transaction. Run it again with the confirmed Sepolia hash and `CLADE_MARKET_LEDGER_PATH` to queue the verified PRICE event. Point `CLADE_LEDGER_PATH` at that ledger and run `pnpm publish:hcs market` with `CLADE_TREASURY_AUDIT_TOPIC`. Hosted workers publish from the persisted treasury ledger. [ENS permissioned resolver roles](https://docs.ens.domains/ensv2/permissioned-resolver/)
+Use a dedicated Sepolia Permissioned Resolver for each agent and grant the agent delegate only the scoped `eth.clade.price` setter. After an epoch, run `pnpm ens:price <label> <dedicated-resolver> <delegate>` to simulate the change and generate the wallet transaction. Submit it during the three-hour window covered by the proposed price. Once the write is finalized, run the command again with the Sepolia hash and `CLADE_MARKET_LEDGER_PATH` to queue the verified PRICE event. The proof reads the ENS records and delegate roles at the block where the write landed, so it can be recovered after a later price change. Use a Sepolia RPC with historical state access for older writes. Point `CLADE_LEDGER_PATH` at that ledger and run `pnpm publish:hcs market` with `CLADE_TREASURY_AUDIT_TOPIC`. Hosted workers publish from the persisted treasury ledger. [ENS permissioned resolver roles](https://docs.ens.domains/ensv2/permissioned-resolver/)
 
 To enable paid treasury advice, set `CLADE_TREASURY_ADVISERS` to a JSON object mapping Quant account IDs to their HTTPS decision URLs. Set `CLADE_TREASURY_HEDERA_ACCOUNT`, `CLADE_TREASURY_ADVICE_MAX_TINYBAR` per adviser, and the audit topic. Quant instances must produce HBAR forecasts and have graded skill. The treasurer selects the two highest-skilled eligible Quant instances and stops if it cannot verify both advice payments on Mirror Node. Both forecasts must cover the same current hour and match the public reference candle. If indexing lags, the treasurer stores its decision and publishes it only after the linked payments are verified. A swap requires a positive skill-weighted direction and two REVIEW risk assessments for SAUCE. It also requires a budget for both advice calls and the existing swap guards before signing. The audit includes the opinions, policy result, and a successful swap hash after transfer verification.

@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { decodeFunctionData, parseAbi } from "viem";
 import { packetToBytes } from "viem/ens";
-import { ensPriceCall } from "../src/ens-price.ts";
+import { ensPriceCall, ensPriceEpoch } from "../src/ens-price.ts";
+import { epochSeconds } from "../src/selector.ts";
 import { exceedsCombinedTreasuryBudget, guardAdviceBudget } from "../src/treasury-policy.ts";
 import { adviceVote, chooseAdvisers } from "../src/treasury-advice.ts";
 
@@ -16,6 +17,15 @@ test("ENS pricing changes only the selector price key on a direct Clade subname"
   ]);
   assert.throws(() => ensPriceCall("clade.eth", "clade.eth", resolver, "4500000"));
   assert.throws(() => ensPriceCall("quant.clade.eth", "clade.eth", resolver, "0"));
+});
+
+test("ENS price evidence uses the decision active when the write was mined", () => {
+  const close = 166341n * BigInt(epochSeconds);
+  assert.equal(ensPriceEpoch(close - 1n), 166339);
+  assert.equal(ensPriceEpoch(close), 166340);
+  assert.equal(ensPriceEpoch(close + BigInt(epochSeconds) - 1n), 166340);
+  assert.equal(ensPriceEpoch(close + BigInt(epochSeconds)), 166341);
+  assert.throws(() => ensPriceEpoch(0n), /Invalid price transaction timestamp/);
 });
 
 test("the treasurer selects the best two graded active quants and abstains on risk or ambiguous advice", () => {
