@@ -61,7 +61,12 @@ export async function createCladeService(env: NodeJS.ProcessEnv, dependencies: {
 
   const team = parseAccountList(env.CLADE_TEAM_ACCOUNTS);
   if (payTo) team.add(payTo);
-  const ledger = openLedger(env.CLADE_LEDGER_PATH ?? "data/ledger.sqlite", team, parseAccountList(env.CLADE_INDEPENDENT_ACCOUNTS));
+  const ledgerPath = env.CLADE_LEDGER_PATH ?? "data/ledger.sqlite";
+  const independent = parseAccountList(env.CLADE_INDEPENDENT_ACCOUNTS);
+  const ledger = openLedger(ledgerPath, team, independent);
+  const selector = env.CLADE_SELECTOR_PATH && env.CLADE_SELECTOR_PATH !== ledgerPath
+    ? openLedger(env.CLADE_SELECTOR_PATH, team, independent)
+    : ledger;
   let reconciling = false;
   async function reconcile() {
     if (reconciling) return;
@@ -111,11 +116,11 @@ export async function createCladeService(env: NodeJS.ProcessEnv, dependencies: {
 
   app.get("/api/fleet", (_request, response) => {
     response.set("Cache-Control", "no-store");
-    response.json({ decision: ledger.latestEpoch() ?? null });
+    response.json({ decision: selector.latestEpoch() ?? null });
   });
 
   function quantDecision() {
-    return enforceSelector && payTo ? ledger.latestEpoch()?.accounts.find(({ account }) => account === payTo) : undefined;
+    return enforceSelector && payTo ? selector.latestEpoch()?.accounts.find(({ account }) => account === payTo) : undefined;
   }
 
   function allowQuant(response: express.Response) {
@@ -248,5 +253,11 @@ export async function createCladeService(env: NodeJS.ProcessEnv, dependencies: {
     response.status(500).json({ error: "Unexpected server error" });
   };
   app.use(handleError);
-  return { app, reconcile, close: () => ledger.close(), paid: Boolean(payTo) };
+  return {
+    app, reconcile, paid: Boolean(payTo),
+    close() {
+      if (selector !== ledger) selector.close();
+      ledger.close();
+    },
+  };
 }

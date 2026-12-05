@@ -52,7 +52,7 @@ A decision combines live token controls with a structured Forge assessment and t
 
 ### Selector
 
-Run `pnpm select <fleet-file>` after a three-hour UTC epoch closes. The JSON file is an array of at least two entries with `label`, `account`, `price`, `min`, and `max`. Prices are tinybar strings. Use a ledger path covering the agents you evaluate. The selector uses confirmed outside sales, observed operating costs and live Mirror Node balances. It writes one decision per epoch and leaves at least two active agents. The decision is available at `GET /api/fleet`. An instance with `CLADE_SELECTOR_ENFORCE=1` applies its own pause and price to quant routes. A child candidate is a proposal and is not provisioned by this command.
+Run `pnpm select <fleet-file>` after a three-hour UTC epoch closes. The JSON file is an array of at least two entries with `label`, `account`, `price`, `min`, and `max`. Prices are tinybar strings. For separate Quant and Forge databases, give each fleet entry a `ledger` path relative to the fleet file. Entries without a path use `CLADE_LEDGER_PATH`. Set the same `CLADE_SELECTOR_PATH` on the selector and participating agents to share decisions while keeping their payment ledgers separate. The selector uses confirmed outside sales, observed operating costs and live Mirror Node balances. It writes one decision per epoch and leaves at least two active agents. The decision is available at `GET /api/fleet`. An instance with `CLADE_SELECTOR_ENFORCE=1` applies its own pause and price to quant routes. A child candidate is a proposal and is not provisioned by this command.
 
 ### ERC-8004 and ENSv2 discovery
 

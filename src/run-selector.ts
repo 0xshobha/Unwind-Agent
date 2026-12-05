@@ -1,9 +1,11 @@
+import { existsSync } from "node:fs";
+import { dirname, resolve } from "node:path";
 import { readFile } from "node:fs/promises";
 import { openLedger, parseAccountList } from "./ledger.ts";
 import { selectEpoch, epochSeconds, type AgentEconomics } from "./selector.ts";
 import { isEntityId } from "./token-report.ts";
 
-type FleetMember = { label: string; account: string; price: string; min: string; max: string };
+type FleetMember = { label: string; account: string; price: string; min: string; max: string; ledger?: string };
 
 function parseFleet(value: unknown): FleetMember[] {
   if (!Array.isArray(value) || value.length < 2 || value.length > 32) throw new Error("Configure 2 to 32 agents");
@@ -11,14 +13,15 @@ function parseFleet(value: unknown): FleetMember[] {
   return value.map((item: unknown) => {
     if (typeof item !== "object" || item === null) throw new Error("Invalid fleet member");
     const row = item as Record<string, unknown>;
-    const { label, account, price, min, max } = row;
+    const { label, account, price, min, max, ledger } = row;
     if (typeof label !== "string" || !/^[a-z][a-z0-9-]{0,30}$/.test(label) ||
         typeof account !== "string" || !isEntityId(account) || account === "0.0.0" || used.has(account) ||
         typeof price !== "string" || typeof min !== "string" || typeof max !== "string" ||
         ![price, min, max].every((value) => /^[1-9]\d{0,17}$/.test(value)) ||
-        BigInt(min) > BigInt(price) || BigInt(price) > BigInt(max)) throw new Error("Invalid fleet account, label or price bounds");
+        BigInt(min) > BigInt(price) || BigInt(price) > BigInt(max) ||
+        (ledger !== undefined && (typeof ledger !== "string" || !ledger.trim() || ledger === ":memory:"))) throw new Error("Invalid fleet account, label or price bounds");
     used.add(account);
-    return { label, account, price, min, max };
+    return { label, account, price, min, max, ledger };
   });
 }
 
@@ -36,21 +39,41 @@ async function balance(account: string) {
 }
 
 async function run() {
-  if (!process.argv[2]) throw new Error("Usage: pnpm select <fleet config file>");
-  const members = parseFleet(JSON.parse(await readFile(process.argv[2], "utf8")));
+  const file = process.argv[2];
+  if (!file) throw new Error("Usage: pnpm select <fleet config file>");
+  const fleetPath = resolve(file);
+  const members = parseFleet(JSON.parse(await readFile(fleetPath, "utf8")));
   const team = parseAccountList(process.env.CLADE_TEAM_ACCOUNTS);
   for (const { account } of members) team.add(account);
   const independent = parseAccountList(process.env.CLADE_INDEPENDENT_ACCOUNTS);
-  const ledger = openLedger(process.env.CLADE_LEDGER_PATH ?? "data/ledger.sqlite", team, independent);
+  const fallback = resolve(process.env.CLADE_LEDGER_PATH ?? "data/ledger.sqlite");
+  const sources = new Map(members.map((member) => [
+    member.account,
+    member.ledger ? resolve(dirname(fleetPath), member.ledger) : fallback,
+  ]));
+  const paths = new Set(sources.values());
+  for (const path of paths) {
+    if (!existsSync(path)) throw new Error(`Agent ledger does not exist: ${path}`);
+  }
+  const selector = openLedger(process.env.CLADE_SELECTOR_PATH ?? fallback, team, independent);
   const epoch = Math.floor(Date.now() / 1000 / epochSeconds) - 1;
   try {
-    const previous = ledger.latestEpoch();
+    const previous = selector.latestEpoch();
     if (previous?.epoch === epoch) {
       console.log(JSON.stringify(previous, null, 2));
       return;
     }
-    const rows = ledger.settledInWindow(epoch * epochSeconds, (epoch + 1) * epochSeconds);
+    const receipts = new Map<string, ReturnType<typeof selector.settledInWindow>>();
+    for (const path of paths) {
+      const agentLedger = openLedger(path, team, independent);
+      try {
+        receipts.set(path, agentLedger.settledInWindow(epoch * epochSeconds, (epoch + 1) * epochSeconds));
+      } finally {
+        agentLedger.close();
+      }
+    }
     const fleet = await Promise.all(members.map(async (member): Promise<AgentEconomics> => {
+      const rows = receipts.get(sources.get(member.account) ?? fallback) ?? [];
       const prior = previous?.accounts.find(({ account }) => account === member.account);
       const sales = rows.filter((row) => row.kind === "revenue" && row.to === member.account && row.classification === "independent");
       const costs = rows.filter((row) => row.kind === "cost" && row.from === member.account);
@@ -63,10 +86,10 @@ async function run() {
       };
     }));
     const decision = selectEpoch(epoch, fleet, previous);
-    ledger.recordEpoch(decision);
-    console.log(JSON.stringify(ledger.latestEpoch(), null, 2));
+    selector.recordEpoch(decision);
+    console.log(JSON.stringify(selector.latestEpoch(), null, 2));
   } finally {
-    ledger.close();
+    selector.close();
   }
 }
 
