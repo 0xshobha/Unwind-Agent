@@ -4,7 +4,7 @@ import { normalize, packetToBytes, toCoinType } from "viem/ens";
 import { agentId, paymentEndpoint, verificationKey, verifyIdentityWallet } from "./identity.ts";
 import { isEntityId } from "./token-report.ts";
 
-const universalResolver = getAddress("0xeeeeeeeE14D718C2B47D9923Deab1335E144EeEe".toLowerCase());
+export const universalResolver = getAddress("0xeeeeeeeE14D718C2B47D9923Deab1335E144EeEe".toLowerCase());
 const hederaCoinType = toCoinType(296);
 const hbarPreference = "0x0001000002012800";
 const universalAbi = parseAbi(["function resolve(bytes name, bytes data) view returns (bytes result, address resolver)"]);
@@ -29,7 +29,7 @@ export function validPrice(input: string | null | undefined) {
   return input;
 }
 
-function networkClient() {
+export function networkClient() {
   return createPublicClient({
     chain: sepolia, transport: http(process.env.CLADE_SEPOLIA_RPC, { timeout: 8000 }), ccipRead: false,
   });
