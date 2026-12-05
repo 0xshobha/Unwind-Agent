@@ -8,6 +8,12 @@ importers:
 
   .:
     dependencies:
+      '@bloxchain/contracts':
+        specifier: 2.0.0
+        version: 2.0.0
+      '@bloxchain/sdk':
+        specifier: 2.0.2
+        version: 2.0.2(@bloxchain/contracts@2.0.0)(viem@2.58.10(typescript@5.9.3)(zod@4.6.7))
       '@hiero-ledger/sdk':
         specifier: 2.90.1
         version: 2.90.1
@@ -72,6 +78,20 @@ packages:
 
   '@adraffy/ens-normalize@1.11.1':
     resolution: {integrity: sha512-nhCBV3quEgesuf7c7KYfperqSS14T8bYuvJ8PcLJp6znkZpFc0AuW4qBtr8eKVyPPe/8RSr7sglCWPU5eaxwKQ==}
+
+  '@bloxchain/contracts@2.0.0':
+    resolution: {integrity: sha512-aI80Y5EgC7Jd9VZl24eoAIie9TFXOCu91/2vvAxYp083CBpjbKh27Gka2eSMxfG2e3eTdC5InJu5/xY1OsY3+w==}
+    engines: {node: '>=18.20.5'}
+
+  '@bloxchain/sdk@2.0.2':
+    resolution: {integrity: sha512-A/5vAx+YLsPHKGrt2ojGiMYmuAp2i2w+Sll4xNudMc3kQGGxpeokK8wwkQ7LljAXivPENADliJIM4K6KzLQ2bA==}
+    engines: {node: '>=18.20.5'}
+    peerDependencies:
+      '@bloxchain/contracts': ^2.0.0
+      viem: ^2.49.4
+    peerDependenciesMeta:
+      '@bloxchain/contracts':
+        optional: true
 
   '@emnapi/runtime@1.11.3':
     resolution: {integrity: sha512-Xz4Tpyki7XyrpbUK1jR1AhdAdaXyhhY4lZ3neLodmhpuWfy2PAQN5B46sAiU4liOXGLkHypn/qU+jvfWSCYYLA==}
@@ -425,6 +445,14 @@ packages:
   '@noble/hashes@2.2.0':
     resolution: {integrity: sha512-IYqDGiTXab6FniAgnSdZwgWbomxpy9FtYvLKs7wCUs2a8RkITG+DFGO1DM9cr+E3/RgADRpFjrKVaJ1z6sjtEg==}
     engines: {node: '>= 20.19.0'}
+
+  '@openzeppelin/contracts-upgradeable@5.6.1':
+    resolution: {integrity: sha512-n4a/vfRs114lXyUdYg7pyY8LvFKWvCDF5lEcRRAVxap8g6ZEdLqm+9tmt2zTtRHcNMxTYp9y5t6KBof4tHp7Og==}
+    peerDependencies:
+      '@openzeppelin/contracts': 5.6.1
+
+  '@openzeppelin/contracts@5.6.1':
+    resolution: {integrity: sha512-Ly6SlsVJ3mj+b18W3R8gNufB7dTICT105fJhodGAGgyC2oqnBAhqSiNDJ8V8DLY05cCz81GLI0CU5vNYA1EC/w==}
 
   '@pinojs/redact@0.4.0':
     resolution: {integrity: sha512-k2ENnmBugE/rzQfEcdWHcCY+/FM3VLzH9cYEsbdsoqrvzAKRhUZeRNhAZvB8OitQJ1TBed3yqWtdjzS6wJKBwg==}
@@ -1206,6 +1234,17 @@ snapshots:
 
   '@adraffy/ens-normalize@1.11.1': {}
 
+  '@bloxchain/contracts@2.0.0':
+    dependencies:
+      '@openzeppelin/contracts': 5.6.1
+      '@openzeppelin/contracts-upgradeable': 5.6.1(@openzeppelin/contracts@5.6.1)
+
+  '@bloxchain/sdk@2.0.2(@bloxchain/contracts@2.0.0)(viem@2.58.10(typescript@5.9.3)(zod@4.6.7))':
+    dependencies:
+      viem: 2.58.10(typescript@5.9.3)(zod@4.6.7)
+    optionalDependencies:
+      '@bloxchain/contracts': 2.0.0
+
   '@emnapi/runtime@1.11.3':
     dependencies:
       tslib: 2.9.1
@@ -1466,6 +1505,12 @@ snapshots:
   '@noble/hashes@1.8.0': {}
 
   '@noble/hashes@2.2.0': {}
+
+  '@openzeppelin/contracts-upgradeable@5.6.1(@openzeppelin/contracts@5.6.1)':
+    dependencies:
+      '@openzeppelin/contracts': 5.6.1
+
+  '@openzeppelin/contracts@5.6.1': {}
 
   '@pinojs/redact@0.4.0': {}
 

@@ -18,9 +18,12 @@
     "ens:records": "node --experimental-strip-types src/ens-records.ts",
     "identity:register": "node --experimental-strip-types src/register-identity.ts",
     "build:api": "tsc",
-    "dev:web": "pnpm --filter @clade/web dev"
+    "dev:web": "pnpm --filter @clade/web dev",
+    "governance:register": "node --experimental-strip-types src/governance.ts"
   },
   "dependencies": {
+    "@bloxchain/contracts": "2.0.0",
+    "@bloxchain/sdk": "2.0.2",
     "@hiero-ledger/sdk": "2.90.1",
     "@x402/core": "2.33.0",
     "@x402/express": "2.33.0",

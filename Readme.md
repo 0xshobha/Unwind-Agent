@@ -2,7 +2,7 @@
 
 ## Local build
 
-Clade uses Next.js App Router, React and TypeScript for the dashboard, and Express for x402, Hedera queries and the SQLite ledger. The production build serves both from the same origin. Token-control reports use live Hedera testnet Mirror Node data. Reports identify token controls such as pause, freeze, and supply keys and include the source URL. The architecture below describes the broader Clade proposal. Testnet provisioning for new fleet accounts, live name and account setup, treasury, and governance are still pending.
+Clade uses Next.js App Router, React and TypeScript for the dashboard, and Express for x402, Hedera queries and the SQLite ledger. The production build serves both from the same origin. Token-control reports use live Hedera testnet Mirror Node data. Reports identify token controls such as pause, freeze, and supply keys and include the source URL. The architecture below describes the broader Clade proposal. Testnet provisioning for new fleet accounts, live name and account setup, treasury, and live governance verification are still pending.
 
 Requires Node 22 and pnpm 10.34.5.
 
@@ -55,6 +55,10 @@ Run `pnpm select <fleet-file>` after a three-hour UTC epoch closes. The JSON fil
 Use `pnpm identity:register <HTTPS-endpoint> <Hedera-EVM-wallet>` to simulate ERC-8004 registration on Hedera testnet. Append `--send` only when you intend to sign with the configured testnet identity wallet. For an existing Sepolia subname with a Permissioned Resolver attached, set `CLADE_ENS_ROOT` and run `pnpm ens:records <agent-config.json>`. Include `name`, `endpoint`, `price` (tinybar string), `wallet`, `id` (ERC-8004 ID string), `context`, and `status` in the JSON file. The command prepares resolver transactions for the authorized signer. It checks that the wallet has an active Hedera account and matches the ERC-8004 registration.
 
 After setting the records, buy using `pnpm buy <agent-name.eth> <token-id>`. Pin the deployment with `BUYER_TRUSTED_ORIGIN` and set the buyer's own cap. The client checks the Sepolia name, Hedera account, ERC-8004 wallet, HBAR preference, and the lower of the two price limits before signing. [ENSv2 resolver](https://docs.ens.domains/ensv2/permissioned-resolver/) · [ERC-8004 deployments](https://github.com/erc-8004/erc-8004-contracts)
+
+### Governed ENS births
+
+Use an official Sepolia Bloxchain BasicAccount clone with a configured requester role and the Clade UserRegistry as the only target allowed for `register(string,address,address,address,uint256,uint64)`. Set `CLADE_BLOX_ACCOUNT`, `CLADE_BLOX_REQUESTER`, `CLADE_BLOX_OPERATION_TYPE` and `CLADE_ENS_USER_REGISTRY`. Run `pnpm governance:register <agent-label> <owner-address> <resolver-address>` to validate the whitelist and simulate the time-locked registration request. `--send` uses the configured testnet requester key and returns the pending request ID. The configured Bloxchain approver can approve it after its release time. Record the actual outcome from the account before claiming a registered name. [Official Bloxchain SDK](https://github.com/PracticalParticle/Bloxchain-Protocol)
 
 ## Agentic Markets build plan
 
