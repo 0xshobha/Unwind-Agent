@@ -2,6 +2,7 @@ import { HTTPFacilitatorClient, x402ResourceServer } from "@x402/core/server";
 import { paymentMiddleware } from "@x402/express";
 import { ExactHederaScheme } from "@x402/hedera/exact/server";
 import express, { type ErrorRequestHandler } from "express";
+import { openLedger } from "./ledger.ts";
 import { getTokenReport, isEntityId, TokenReportError } from "./token-report.ts";
 
 const port = Number(process.env.PORT ?? "4021");
@@ -16,11 +17,38 @@ if (payTo !== undefined && (!isEntityId(payTo) || payTo === "0.0.0")) {
 }
 if (!/^[1-9]\d{0,17}$/.test(priceTinybar)) throw new Error("CLADE_PRICE_TINYBAR must be a positive tinybar amount");
 
+function accounts(value: string | undefined) {
+  const ids = (value ?? "").split(",").map((id) => id.trim()).filter(Boolean);
+  if (ids.some((id) => !isEntityId(id) || id === "0.0.0")) throw new Error("Invalid ledger account list");
+  return new Set(ids);
+}
+
+const team = accounts(process.env.CLADE_TEAM_ACCOUNTS);
+if (payTo) team.add(payTo);
+const ledger = openLedger(process.env.CLADE_LEDGER_PATH ?? "data/ledger.sqlite", team, accounts(process.env.CLADE_INDEPENDENT_ACCOUNTS));
+let reconciling = false;
+async function reconcile() {
+  if (reconciling) return;
+  reconciling = true;
+  try {
+    await ledger.reconcile();
+  } catch (error) {
+    console.error("Ledger reconciliation failed:", error instanceof Error ? error.message : "unknown error");
+  } finally {
+    reconciling = false;
+  }
+}
+
 const app = express();
 app.disable("x-powered-by");
 
 app.get("/health", (_request, response) => {
   response.json({ app: "clade", network: "hedera:testnet", payments: payTo ? "x402" : "disabled" });
+});
+
+app.get("/api/ledger", (_request, response) => {
+  response.set("Cache-Control", "no-store");
+  response.json(ledger.snapshot());
 });
 
 app.get(route, (request, response, next) => {
@@ -34,6 +62,17 @@ app.get(route, (request, response, next) => {
 if (payTo) {
   const facilitator = new HTTPFacilitatorClient({ url: "https://api.testnet.blocky402.com" });
   const server = new x402ResourceServer(facilitator).register("hedera:testnet", new ExactHederaScheme());
+  server.onAfterSettle(async ({ result, requirements }) => {
+    if (!result.success || result.network !== "hedera:testnet" || requirements.asset !== "0.0.0") return;
+    if (!result.payer) {
+      console.error("Facilitator settlement omitted payer:", result.transaction);
+      return;
+    }
+    ledger.record({
+      transaction: result.transaction, from: result.payer, to: requirements.payTo,
+      amountTinybar: requirements.amount, kind: "revenue",
+    });
+  });
   await server.initialize();
 
   app.use(paymentMiddleware({
@@ -65,6 +104,9 @@ const handleError: ErrorRequestHandler = (error, _request, response, next) => {
   response.status(500).json({ error: "Unexpected server error" });
 };
 app.use(handleError);
+
+setInterval(() => void reconcile(), 7000).unref();
+void reconcile();
 
 app.listen(port, host, () => {
   console.log(`Clade listening on http://${host}:${port} (${payTo ? "Hedera testnet x402" : "free local mode"})`);

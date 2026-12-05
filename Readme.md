@@ -2,7 +2,7 @@
 
 ## Local build
 
-The current implementation serves Hedera testnet token-control reports using live Mirror Node data. Reports identify token controls such as pause, freeze, and supply keys and include the source URL. The architecture below describes the broader Clade proposal. Its dashboard, account fleet, paid inference, ledger, selector, treasury, ENS, and governance are still planned.
+The current implementation serves Hedera testnet token-control reports using live Mirror Node data. Reports identify token controls such as pause, freeze, and supply keys and include the source URL. The architecture below describes the broader Clade proposal. Its dashboard, account fleet, paid inference, HCS publication, selector, treasury, ENS, and governance are still planned.
 
 Requires Node 22 and pnpm 10.34.5.
 
@@ -27,6 +27,10 @@ pnpm buy http://127.0.0.1:4021/a/quant/tokens/0.0.1183558
 ```
 
 The buyer pins the recipient, network, asset, and maximum spend before signing. Its transaction output comes from the facilitator receipt.
+
+### Settlement ledger
+
+Open `GET /api/ledger` for the SQLite-backed settlement ledger. `CLADE_LEDGER_PATH` defaults to `data/ledger.sqlite`. Each successful x402 receipt starts pending and is verified through Hedera Mirror Node before it contributes to totals. Use comma-separated `CLADE_TEAM_ACCOUNTS` and `CLADE_INDEPENDENT_ACCOUNTS` for reviewed ownership classification. Entries from unclassified wallets are visible in the ledger. Only confirmed and independently attributed payments count toward external revenue.
 
 ## Agentic Markets build plan
 
