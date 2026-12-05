@@ -3,8 +3,8 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "next build",
-    "dev": "next dev"
+    "build": "node init && next build",
+    "dev": "node init && next dev"
   },
   "dependencies": {
     "next": "16.5.0",

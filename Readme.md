@@ -2,7 +2,7 @@
 
 ## Local build
 
-Clade uses Next.js App Router, React and TypeScript for the dashboard, and Express for x402, Hedera queries and the SQLite ledger. The production build serves both from the same origin. Token-control reports use live Hedera testnet Mirror Node data. Reports identify token controls such as pause, freeze, and supply keys and include the source URL. The architecture below describes the broader Clade proposal. The live paid rehearsal, ENS name setup, a signed treasury swap, and live governance verification need funded testnet accounts.
+Clade uses Next.js App Router, React and TypeScript for the dashboard, and Express for x402, Hedera queries and the SQLite ledger. The production build serves both from the same origin. Token-control reports use live Hedera testnet Mirror Node data. Reports identify token controls such as pause, freeze, and supply keys and include the source URL. The architecture below describes the broader Clade proposal. The first signed Hedera testnet purchase and HCS publication are verified. The independent-buyer and paid-inference demo, live ENS setup, treasury swap, and live governance verification remain open.
 
 Requires Node 22 and pnpm 10.34.5.
 
@@ -18,7 +18,7 @@ curl -fsS http://127.0.0.1:4021/health
 curl -fsS http://127.0.0.1:4021/a/quant/tokens/0.0.1183558
 ```
 
-Open the dashboard at http://127.0.0.1:4021. For development with hot reload, run `pnpm dev` for the API and `pnpm dev:web` for the Next.js dashboard in separate terminals. The server binds to loopback by default. Set `CLADE_PAY_TO` to your own Hedera testnet recipient account ID at startup to enable the x402 gate. The default quote is 0.05 HBAR (5,000,000 tinybars). Override it with `CLADE_PRICE_TINYBAR`. An unsigned request in paid mode returns HTTP 402 with a `PAYMENT-REQUIRED` header. A signed payment and settlement still need end-to-end verification. The server uses the Blocky402 testnet facilitator and requires no private key to issue quotes.
+Open the dashboard at http://127.0.0.1:4021. For development with hot reload, run `pnpm dev` for the API and `pnpm dev:web` for the Next.js dashboard in separate terminals. The server binds to loopback by default. Set `CLADE_PAY_TO` to your own Hedera testnet recipient account ID at startup to enable the x402 gate. The default quote is 0.05 HBAR (5,000,000 tinybars). Override it with `CLADE_PRICE_TINYBAR`. An unsigned request in paid mode returns HTTP 402 with a `PAYMENT-REQUIRED` header. A signed report purchase was verified end to end on December 5, 2026. The server uses the Blocky402 testnet facilitator and requires no private key to issue quotes.
 
 For a signed testnet purchase, start the server with your recipient ID in `CLADE_PAY_TO`, then set `BUYER_ACCOUNT_ID`, `BUYER_PRIVATE_KEY` (ECDSA), `BUYER_EXPECTED_RECIPIENT`, and `BUYER_MAX_PRICE_TINYBAR` in the separate buyer process. Run:
 
@@ -27,6 +27,17 @@ pnpm buy http://127.0.0.1:4021/a/quant/tokens/0.0.1183558
 ```
 
 The buyer pins the recipient, network, asset, and maximum spend before signing. Its transaction output comes from the facilitator receipt.
+
+### Verified Hedera testnet rehearsal
+
+On December 5, 2026, a team buyer paid Quant 0.05 HBAR through Blocky402 and received the live SAUCE token-control report. Mirror Node confirmed both HBAR transfer legs. Clade published the classified receipt to HCS and independently decoded it from Mirror Node. Running the publisher again found no pending verified receipt. The payment was a team rehearsal and external revenue remained zero.
+
+| Evidence | Onchain record |
+| --- | --- |
+| Quant account `0.0.11742945` funded with 1 testnet HBAR | [Account creation](https://hashscan.io/testnet/transaction/1796461919.874782764) |
+| Forge account `0.0.11742946` funded with 1 testnet HBAR | [Account creation](https://hashscan.io/testnet/transaction/1796461922.033834163) |
+| Buyer `0.0.11742879` paid Quant 0.05 testnet HBAR | [Payment settlement](https://hashscan.io/testnet/transaction/1796461996.320372104) |
+| HCS topic `0.0.11742947`, sequence 1 | [Ledger publication](https://hashscan.io/testnet/transaction/1796462026.733371104) · [Mirror Node message](https://testnet.mirrornode.hedera.com/api/v1/topics/0.0.11742947/messages/1) |
 
 ### Bootstrap testnet accounts
 
