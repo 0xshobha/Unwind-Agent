@@ -13,7 +13,8 @@
     "start": "node dist/server.js",
     "test": "node --experimental-strip-types --test test/*.test.ts",
     "buy": "node --experimental-strip-types src/buy.ts",
-    "publish:hcs": "node --experimental-strip-types src/hcs.ts"
+    "publish:hcs": "node --experimental-strip-types src/hcs.ts",
+    "select": "node --experimental-strip-types src/run-selector.ts"
   },
   "dependencies": {
     "@hiero-ledger/sdk": "2.90.1",

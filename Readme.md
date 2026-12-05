@@ -2,7 +2,7 @@
 
 ## Local build
 
-The current implementation serves Hedera testnet token-control reports using live Mirror Node data. Reports identify token controls such as pause, freeze, and supply keys and include the source URL. The architecture below describes the broader Clade proposal. Its account fleet, selector, treasury, ENS, and governance are still planned.
+The current implementation serves Hedera testnet token-control reports using live Mirror Node data. Reports identify token controls such as pause, freeze, and supply keys and include the source URL. The architecture below describes the broader Clade proposal. Testnet provisioning for new fleet accounts, treasury, ENS, and governance are still planned.
 
 Requires Node 22 and pnpm 10.34.5.
 
@@ -45,6 +45,10 @@ pnpm buy http://127.0.0.1:4021/a/quant/decide 0.0.1183558
 ```
 
 A decision combines live token controls with a structured Forge assessment and the inference payment transaction. The quant logs the input payment after receiving its facilitator receipt. A team-run Forge is a team counterparty in consolidated books.
+
+### Selector
+
+Run `pnpm select <fleet-file>` after a three-hour UTC epoch closes. The JSON file is an array of at least two entries with `label`, `account`, `price`, `min`, and `max`. Prices are tinybar strings. Use a ledger path covering the agents you evaluate. The selector uses confirmed outside sales, observed operating costs and live Mirror Node balances. It writes one decision per epoch and leaves at least two active agents. The decision is available at `GET /api/fleet`. An instance with `CLADE_SELECTOR_ENFORCE=1` applies its own pause and price to quant routes. A child candidate is a proposal and is not provisioned by this command.
 
 ## Agentic Markets build plan
 

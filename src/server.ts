@@ -15,6 +15,7 @@ const priceTinybar = process.env.CLADE_PRICE_TINYBAR ?? "5000000";
 const route = "/a/quant/tokens/:tokenId";
 const decisionRoute = "/a/quant/decide";
 const forgeRoute = "/a/forge/assess";
+const enforceSelector = process.env.CLADE_SELECTOR_ENFORCE === "1";
 
 function required(name: string) {
   const value = process.env[name];
@@ -92,7 +93,23 @@ app.get("/api/ledger", (_request, response) => {
   response.json(ledger.snapshot());
 });
 
+app.get("/api/fleet", (_request, response) => {
+  response.set("Cache-Control", "no-store");
+  response.json({ decision: ledger.latestEpoch() ?? null });
+});
+
+function quantDecision() {
+  return enforceSelector && payTo ? ledger.latestEpoch()?.accounts.find(({ account }) => account === payTo) : undefined;
+}
+
+function allowQuant(response: express.Response) {
+  if (quantDecision()?.action !== "pause") return true;
+  response.status(503).json({ error: "Quant is paused by the selector" });
+  return false;
+}
+
 app.get(route, (request, response, next) => {
+  if (!allowQuant(response)) return;
   if (!isEntityId(request.params.tokenId)) {
     response.status(400).json({ error: "Enter a Hedera token ID such as 0.0.1234" });
     return;
@@ -103,6 +120,7 @@ app.get(route, (request, response, next) => {
 if (provider || forge) app.use(express.json({ limit: "5kb" }));
 
 if (forge) app.post(decisionRoute, (request, response, next) => {
+  if (!allowQuant(response)) return;
   if (typeof request.body?.tokenId !== "string" || !isEntityId(request.body.tokenId)) {
     response.status(400).json({ error: "Enter a Hedera token ID" });
     return;
@@ -140,15 +158,23 @@ if (payTo) {
     scheme: "exact", network: "hedera:testnet" as const, payTo,
     price: { asset: "0.0.0", amount: priceTinybar },
   };
+  const quantTerms = {
+    ...accepts,
+    price: async () => {
+      const proposed = BigInt(quantDecision()?.nextPriceTinybar ?? priceTinybar);
+      const floor = forge ? forge.cap + 1n : 1n;
+      return { asset: "0.0.0", amount: String(proposed < floor ? floor : proposed) };
+    },
+  };
   const routes: RoutesConfig = {
     "GET /a/quant/tokens/[tokenId]": {
-      accepts,
+      accepts: quantTerms,
       description: "A Hedera testnet token-control report with Mirror Node evidence",
       mimeType: "application/json",
     },
   };
   if (provider) routes[`POST ${forgeRoute}`] = { accepts, description: "Forge token-control inference", mimeType: "application/json" };
-  if (forge) routes[`POST ${decisionRoute}`] = { accepts, description: "Quant assessment backed by paid Forge inference", mimeType: "application/json" };
+  if (forge) routes[`POST ${decisionRoute}`] = { accepts: quantTerms, description: "Quant assessment backed by paid Forge inference", mimeType: "application/json" };
   app.use(paymentMiddleware(routes, server, undefined, undefined, false));
 }
 

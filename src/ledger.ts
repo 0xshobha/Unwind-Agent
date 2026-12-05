@@ -1,3 +1,4 @@
+import type { EpochDecision } from "./selector.ts";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -84,6 +85,10 @@ export function openLedger(path: string, team: ReadonlySet<string>, independent:
       sequence TEXT,
       PRIMARY KEY (topic, settlement)
     ) STRICT;
+    CREATE TABLE IF NOT EXISTS selector_epochs (
+      epoch INTEGER PRIMARY KEY,
+      decision TEXT NOT NULL
+    ) STRICT;
     CREATE TABLE IF NOT EXISTS daily_budget (
       bucket TEXT NOT NULL,
       day TEXT NOT NULL,
@@ -123,6 +128,12 @@ export function openLedger(path: string, team: ReadonlySet<string>, independent:
     UPDATE publications SET sequence = ? WHERE topic = ? AND settlement = ? AND tx = ? AND sequence IS NULL
   `);
 
+  const windowed = db.prepare(`
+    SELECT * FROM settlements WHERE consensus_timestamp >= ? AND consensus_timestamp < ?
+  `);
+  const latestEpoch = db.prepare("SELECT decision FROM selector_epochs ORDER BY epoch DESC LIMIT 1");
+  const recordEpoch = db.prepare("INSERT INTO selector_epochs VALUES (?, ?) ON CONFLICT(epoch) DO NOTHING");
+
   function classify(from: string, to: string, kind: Settlement["kind"]): LedgerEntry["classification"] {
     const counterparty = kind === "revenue" ? from : to;
     return team.has(counterparty) ? "team" : independent.has(counterparty) ? "independent" : "unclassified";
@@ -140,6 +151,16 @@ export function openLedger(path: string, team: ReadonlySet<string>, independent:
   }
 
   return {
+    settledInWindow(from: number, until: number) {
+      return windowed.all(`${from}.000000000`, `${until}.000000000`).map(entry);
+    },
+    latestEpoch() {
+      const row = latestEpoch.get();
+      return row ? JSON.parse(row.decision as string) as EpochDecision : undefined;
+    },
+    recordEpoch(decision: EpochDecision) {
+      return recordEpoch.run(decision.epoch, JSON.stringify(decision)).changes === 1;
+    },
     reserveBudget(bucket: string, units: bigint, limit: bigint, now = new Date()) {
       if (units <= 0n || units > limit || limit > 1_000_000_000_000_000_000n) return false;
       return reserve.run(bucket, now.toISOString().slice(0, 10), units, limit).changes === 1;
