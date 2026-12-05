@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { TxStatus, type TxRecord } from "@bloxchain/sdk";
-import { decodeAbiParameters, parseAbiParameters, toFunctionSelector, zeroAddress, zeroHash } from "viem";
-import { assertRegistryWhitelist, inspectRegistration, registrationCall } from "../src/governance.ts";
+import { decodeAbiParameters, encodeAbiParameters, encodeEventTopics, parseAbi, parseAbiParameters, toFunctionSelector, zeroAddress, zeroHash } from "viem";
+import { assertRegistryWhitelist, governedReceiptId, inspectRegistration, registrationCall } from "../src/governance.ts";
 
 const owner = "0x1111111111111111111111111111111111111111";
 const resolver = "0x2222222222222222222222222222222222222222";
@@ -52,4 +52,26 @@ test("governed approval rejects a different subname, owner, resolver, target, or
   assert.throws(() => inspectRegistration(record, { ...expected, resolver: requester }, 1_900n), /reviewed name/);
   assert.throws(() => inspectRegistration({ ...record, params: { ...record.params, target: requester } }, expected, 1_900n), /zero-value/);
   assert.throws(() => inspectRegistration({ ...record, payment: { ...record.payment, erc20TokenAmount: 1n } }, expected, 1_900n), /zero-value/);
+});
+
+test("Bloxchain proof takes the request ID from the expected account's receipt", () => {
+  const policy = { account: "0x5555555555555555555555555555555555555555", requester, registry, operationType: operation } as const;
+  const abi = parseAbi(["event TransactionEvent(uint256 indexed txId, bytes4 indexed functionHash, uint8 status, address indexed requester, address target, bytes32 operationType, bytes32 resultHash)"]);
+  const handler = toFunctionSelector("executeWithTimeLock(address,uint256,bytes4,bytes,uint256,bytes32)");
+  const approve = toFunctionSelector("approveTimeLockExecution(uint256)");
+  function log(functionHash: `0x${string}`, status: number, resultHash = zeroHash) {
+    return {
+      address: policy.account,
+      topics: encodeEventTopics({ abi, eventName: "TransactionEvent", args: { txId: 7n, functionHash, requester } }),
+      data: encodeAbiParameters(parseAbiParameters("uint8, address, bytes32, bytes32"), [status, registry, operation, resultHash]),
+    } as Parameters<typeof governedReceiptId>[0]["logs"][number];
+  }
+  const request = log(handler, TxStatus.PENDING);
+  const receipt = { status: "success" as const, logs: [request] };
+  assert.equal(governedReceiptId(receipt, policy), 7n);
+  assert.throws(() => governedReceiptId({ ...receipt, logs: [{ ...request, address: owner }] }, policy), /lifecycle event/);
+  assert.throws(() => governedReceiptId({ ...receipt, logs: [request, request] }, policy), /lifecycle event/);
+  const completion = log(approve, TxStatus.COMPLETED, operation);
+  assert.equal(governedReceiptId({ ...receipt, logs: [completion] }, policy, { id: 7n, resultHash: operation }), 7n);
+  assert.throws(() => governedReceiptId({ ...receipt, logs: [completion] }, policy, { id: 7n, resultHash: zeroHash }), /lifecycle event/);
 });

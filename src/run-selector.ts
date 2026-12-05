@@ -2,19 +2,24 @@ import { existsSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { readFile } from "node:fs/promises";
 import { openLedger, parseAccountList } from "./ledger.ts";
-import { liveBalanceForClosedEpoch, selectEpoch, epochSeconds, inferencePriceFloor, type AgentEconomics } from "./selector.ts";
+import { selectEpoch, epochSeconds, inferencePriceFloor, type AgentEconomics } from "./selector.ts";
+import { gradeForecast, hbarCloses, skillFromBrier } from "./forecast.ts";
+import { closedEpochBalance } from "./epoch-balances.ts";
+import { mirrorReachedWatermark } from "./hedera-mirror.ts";
 import { isEntityId } from "./token-report.ts";
 
-type FleetMember = { label: string; account: string; price: string; min: string; max: string; ledger?: string; inferenceCapTinybar?: string };
+type FleetMember = { label: string; role?: "quant" | "forge"; account: string; price: string; min: string; max: string; ledger?: string; inferenceCapTinybar?: string };
 
 function parseFleet(value: unknown): FleetMember[] {
   if (!Array.isArray(value) || value.length < 2 || value.length > 32) throw new Error("Configure 2 to 32 agents");
   const used = new Set<string>();
+  const labels = new Set<string>();
   return value.map((item: unknown) => {
     if (typeof item !== "object" || item === null) throw new Error("Invalid fleet member");
     const row = item as Record<string, unknown>;
-    const { label, account, price, min, max, ledger, inferenceCapTinybar } = row;
-    if (typeof label !== "string" || !/^[a-z][a-z0-9-]{0,30}$/.test(label) ||
+    const { label, role, account, price, min, max, ledger, inferenceCapTinybar } = row;
+    if (typeof label !== "string" || !/^[a-z][a-z0-9-]{0,30}$/.test(label) || labels.has(label) ||
+        (role !== undefined && role !== "quant" && role !== "forge") ||
         typeof account !== "string" || !isEntityId(account) || account === "0.0.0" || used.has(account) ||
         typeof price !== "string" || typeof min !== "string" || typeof max !== "string" ||
         ![price, min, max].every((value) => /^[1-9]\d{0,17}$/.test(value)) ||
@@ -23,16 +28,9 @@ function parseFleet(value: unknown): FleetMember[] {
           !/^[1-9]\d{0,17}$/.test(inferenceCapTinybar) || inferencePriceFloor(BigInt(inferenceCapTinybar)) > BigInt(price))) ||
         (ledger !== undefined && (typeof ledger !== "string" || !ledger.trim() || ledger === ":memory:"))) throw new Error("Invalid fleet account, label or price bounds");
     used.add(account);
-    return { label, account, price, min, max, ledger, inferenceCapTinybar };
+    labels.add(label);
+    return { label, role, account, price, min, max, ledger, inferenceCapTinybar };
   });
-}
-
-async function balance(account: string, close: number) {
-  const response = await fetch(`https://testnet.mirrornode.hedera.com/api/v1/accounts/${account}`, {
-    signal: AbortSignal.timeout(5000),
-  });
-  if (!response.ok) throw new Error(`Mirror Node balance unavailable for ${account}`);
-  return liveBalanceForClosedEpoch(await response.json(), account, close);
 }
 
 async function run() {
@@ -61,19 +59,40 @@ async function run() {
       console.log(JSON.stringify(previous, null, 2));
       return;
     }
+    if (!await mirrorReachedWatermark(close)) throw new Error(`Mirror Node has not indexed past epoch ${epoch} close`);
+    const participating = members.filter(({ account }) => !selector.retirement(account));
     const receipts = new Map<string, ReturnType<typeof selector.settledInWindow>>();
+    const skill = new Map<string, { skill: number | null; gradedForecasts: number }>();
+    let prices: ReturnType<typeof hbarCloses> | undefined;
     for (const path of paths) {
+      const accounts = new Set(participating.filter(({ account }) => sources.get(account) === path).map(({ account }) => account));
+      if (!accounts.size) continue;
       const agentLedger = openLedger(path, team, independent);
       try {
-        receipts.set(path, agentLedger.settledInWindow(epoch * epochSeconds, close));
+        const start = epoch * epochSeconds;
+        const pending = await agentLedger.reconcileEpoch(start, close, accounts);
+        if (pending.length) throw new Error(`Epoch ${epoch} is waiting for ${pending.length} payment(s) on Mirror Node, including ${pending[0]}`);
+        receipts.set(path, agentLedger.settledInWindow(start, close));
+        const ungraded = agentLedger.ungradedForecasts(close);
+        if (ungraded.length) {
+          prices ??= hbarCloses(close);
+          const candles = await prices;
+          for (const { account, forecast } of ungraded) {
+            const observed = candles.get(forecast.targetAt);
+            if (observed !== undefined) agentLedger.gradeForecast(account, forecast.targetAt, observed, gradeForecast(forecast, observed));
+          }
+        }
+        for (const account of accounts) {
+          const track = agentLedger.forecastRecord(account, close);
+          skill.set(account, { skill: skillFromBrier(track.brier), gradedForecasts: track.count });
+        }
       } finally {
         agentLedger.close();
       }
     }
-    const participating = members.filter(({ account }) => !selector.retirement(account));
     const fleet = (await Promise.all(participating.map(async (member): Promise<AgentEconomics | undefined> => {
-      const liveBalance = await balance(member.account, close);
-      if (liveBalance === undefined) return;
+      const snapshot = await closedEpochBalance(member.account, close);
+      if (!snapshot) return;
       const rows = receipts.get(sources.get(member.account) ?? fallback) ?? [];
       const prior = previous?.accounts.find(({ account }) => account === member.account);
       const sales = rows.filter((row) => row.kind === "revenue" && row.to === member.account && row.classification === "independent");
@@ -88,10 +107,10 @@ async function run() {
       const maximum = BigInt(member.max);
       if (floor > maximum) throw new Error(`The inference margin exceeds the configured maximum price for ${member.label}`);
       return {
-        label: member.label, account: member.account, status: prior?.action === "pause" ? "paused" : "active",
+        ...skill.get(member.account), label: member.label, role: member.role, account: member.account, status: prior?.action === "pause" ? "paused" : "active",
         price: BigInt(prior?.nextPriceTinybar ?? member.price),
         minimumPrice: minimum > floor ? minimum : floor, maximumPrice: maximum,
-        revenue: sum(sales), costs: sum(costs), externalOrders: sales.length, balance: liveBalance,
+        revenue: sum(sales), costs: sum(costs), externalOrders: sales.length, ...snapshot,
       };
     }))).filter((agent) => agent !== undefined);
     if (fleet.length < 2) {

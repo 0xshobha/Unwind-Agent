@@ -9,9 +9,10 @@ import { decodePaymentRequiredHeader } from "@x402/core/http";
 import type { FacilitatorClient } from "@x402/core/server";
 import { PrivateKey } from "@hiero-ledger/sdk";
 import { createCladeService } from "../src/app.ts";
+import { additionalQuants } from "../src/fleet-config.ts";
 import { openLedger } from "../src/ledger.ts";
 
-test("quants consume one epoch from a shared selector while retaining separate payment ledgers", async () => {
+test("agents enforce one epoch from a shared selector while retaining separate payment ledgers", async () => {
   const directory = mkdtempSync(join(tmpdir(), "clade-fleet-"));
   const selectorPath = join(directory, "selector.sqlite");
   const selector = openLedger(selectorPath, new Set(), new Set());
@@ -47,6 +48,8 @@ test("quants consume one epoch from a shared selector while retaining separate p
         CLADE_PAY_TO: account, CLADE_LEDGER_PATH: join(directory, `${account}.sqlite`),
         CLADE_SELECTOR_PATH: selectorPath, CLADE_SELECTOR_ENFORCE: "1",
         CLADE_GENEALOGY_TOPIC: "0.0.20",
+        CLADE_LLM_ENDPOINT: "http://127.0.0.1:1/v1/chat/completions", CLADE_LLM_MODEL: "fixture",
+        CLADE_LLM_DAILY_CALL_LIMIT: "1",
         ...(inference ? {
           CLADE_FORGE_URL: "http://127.0.0.1:1/a/forge/assess", CLADE_FORGE_ACCOUNT: "0.0.21",
           CLADE_QUANT_PRIVATE_KEY: PrivateKey.generateECDSA().toStringDer(),
@@ -63,6 +66,15 @@ test("quants consume one epoch from a shared selector while retaining separate p
           method: "POST", headers: { "Content-Type": "application/json" }, body: '{"tokenId":"0.0.1234"}',
         } : { headers: { Accept: "application/json" } });
         assert.equal(response.status, expected);
+        const forgeResponse = await fetch(`http://127.0.0.1:${address.port}/a/forge/assess`, {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ tokenId: "0.0.1234", status: "active", restrictions: [], controls: [] }),
+        });
+        assert.equal(forgeResponse.status, expected);
+        if (account === "0.0.11") {
+          const quote = decodePaymentRequiredHeader(forgeResponse.headers.get("payment-required")!);
+          assert.equal(quote.accepts[0]?.amount, "4500000");
+        }
         if (inference) {
           const quote = decodePaymentRequiredHeader(response.headers.get("payment-required")!);
           assert.equal(quote.accepts[0]?.amount, "4500002");
@@ -87,7 +99,9 @@ test("quants consume one epoch from a shared selector while retaining separate p
           assert.equal(queue.next(topic)?.transaction, hcsTx);
           assert.equal((await (await fetch(fleetUrl)).json()).epochPublication, null);
           assert.equal(queue.complete(topic, 1, hcsTx, "5"), true);
-          assert.deepEqual((await (await fetch(fleetUrl)).json()).epochPublication, { topic, sequence: "5" });
+          const fleet = await (await fetch(fleetUrl)).json();
+          assert.deepEqual(fleet.epochPublication, { topic, sequence: "5" });
+          assert.deepEqual(fleet.epochs, [{ decision: JSON.parse(saved), publication: { topic, sequence: "5" } }]);
           assert.equal(queue.next(topic), undefined);
           assert.equal(queue.next("0.0.22")?.source, 1);
           assert.equal((await fetch(`${epochUrl}/2`)).status, 404);
@@ -107,4 +121,56 @@ test("quants consume one epoch from a shared selector while retaining separate p
     selector.close();
     rmSync(directory, { recursive: true, force: true });
   }
+});
+
+test("a named Quant serves its own quote through the primary listener", async () => {
+  const facilitator: FacilitatorClient = {
+    async getSupported() {
+      return { kinds: [{ x402Version: 2, scheme: "exact", network: "hedera:testnet", extra: { feePayer: "0.0.3" } }], extensions: [], signers: {} };
+    },
+    async verify() { throw new Error("No signed payments in this test"); },
+    async settle() { throw new Error("No settled payments in this test"); },
+  };
+  const secondary = await createCladeService({
+    CLADE_QUANT_LABEL: "quant-alder", CLADE_PAY_TO: "0.0.12", CLADE_LEDGER_PATH: ":memory:",
+    CLADE_FORGE_URL: "http://127.0.0.1:1/a/forge/assess", CLADE_FORGE_ACCOUNT: "0.0.10",
+    CLADE_FORGE_MAX_TINYBAR: "1000000", CLADE_FORGE_DAILY_TINYBAR: "1000000",
+    CLADE_QUANT_PRIVATE_KEY: PrivateKey.generateECDSA().toStringDer(),
+  }, { facilitator });
+  const primary = await createCladeService(
+    { CLADE_PAY_TO: "0.0.11", CLADE_LEDGER_PATH: ":memory:" },
+    { facilitator, additionalQuants: new Map([["quant-alder", secondary.app]]) },
+  );
+  const server = primary.app.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  try {
+    const address = server.address();
+    assert.ok(address && typeof address === "object");
+    const base = `http://127.0.0.1:${address.port}`;
+    const endpoint = `${base}/a/quant-alder/decide`;
+    const quote = await fetch(endpoint, {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: '{"tokenId":"0.0.1234"}',
+    });
+    assert.equal(quote.status, 402);
+    const requirement = decodePaymentRequiredHeader(quote.headers.get("payment-required")!);
+    assert.equal(requirement.accepts[0]?.payTo, "0.0.12");
+    assert.equal(requirement.resource?.url, endpoint);
+    const main = await fetch(`${base}/a/quant/tokens/0.0.1234`, { headers: { Accept: "application/json" } });
+    assert.equal(decodePaymentRequiredHeader(main.headers.get("payment-required")!).accepts[0]?.payTo, "0.0.11");
+    const bad = await fetch(`${base}/a/quant-alder/no-route`);
+    assert.equal(bad.status, 404);
+  } finally {
+    await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+    primary.close();
+    secondary.close();
+  }
+});
+
+test("additional Quant configuration reserves the primary accounts and enforces unique labels", () => {
+  const extra = { label: "quant-alder", account: "0.0.12", privateKey: "fixture" };
+  const reserved = new Set(["0.0.11"]);
+  assert.deepEqual(additionalQuants(JSON.stringify([extra]), reserved), [{ ...extra, priceTinybar: "5000000" }]);
+  assert.throws(() => additionalQuants(JSON.stringify([{ ...extra, account: "0.0.11" }]), reserved), /duplicate/);
+  assert.throws(() => additionalQuants(JSON.stringify([extra, { ...extra, account: "0.0.13" }]), reserved), /duplicate/);
+  assert.throws(() => additionalQuants(JSON.stringify([{ ...extra, priceTinybar: "4499999" }]), reserved), /price/);
 });

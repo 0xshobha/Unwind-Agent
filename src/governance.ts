@@ -1,7 +1,7 @@
 import { pathToFileURL } from "node:url";
 import official from "@bloxchain/contracts/official-deployed-addresses.json" with { type: "json" };
 import { BasicFactory, GuardController, SecureOwnable, getOfficialBasicMint, resolveOfficialNetwork, TxStatus, type TxRecord } from "@bloxchain/sdk";
-import { concatHex, createPublicClient, createWalletClient, decodeFunctionData, encodeFunctionData, getAddress, http, isHex, parseAbi, size, sliceHex, toFunctionSelector, zeroAddress, type Address, type Hex } from "viem";
+import { concatHex, createPublicClient, createWalletClient, decodeFunctionData, encodeFunctionData, getAddress, http, isHash, isHex, parseAbi, parseEventLogs, size, sliceHex, toFunctionSelector, zeroAddress, type Address, type Hex, type Transaction, type TransactionReceipt } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import { sepolia } from "viem/chains";
 
@@ -15,6 +15,37 @@ const executionAbi = parseAbi([
   "function executeWithTimeLock(address target, uint256 value, bytes4 functionSelector, bytes params, uint256 gasLimit, bytes32 operationType) returns (uint256 txId)",
   "function approveTimeLockExecution(uint256 txId) returns (uint256)",
 ]);
+
+const lifecycleAbi = parseAbi([
+  "event TransactionEvent(uint256 indexed txId, bytes4 indexed functionHash, uint8 status, address indexed requester, address target, bytes32 operationType, bytes32 resultHash)",
+]);
+const requestSelector = toFunctionSelector(executionAbi[0]);
+const approveSelector = toFunctionSelector(executionAbi[1]);
+type GovernancePolicy = { account: Address; requester: Address; registry: Address; operationType: Hex };
+type ExecutionReceipt = Pick<TransactionReceipt, "status" | "logs">;
+
+export function governedReceiptId(receipt: ExecutionReceipt, policy: GovernancePolicy, expected?: { id: bigint; resultHash: Hex }) {
+  const [match, extra] = parseEventLogs({ abi: lifecycleAbi, eventName: "TransactionEvent",
+    logs: receipt.logs.filter((log) => getAddress(log.address) === policy.account),
+  }).filter(({ args }) =>
+    args.functionHash === (expected ? approveSelector : requestSelector) &&
+    args.status === (expected ? TxStatus.COMPLETED : TxStatus.PENDING) &&
+    getAddress(args.requester) === policy.requester && getAddress(args.target) === policy.registry &&
+    args.operationType.toLowerCase() === policy.operationType.toLowerCase() &&
+    (!expected || (args.txId === expected.id && args.resultHash === expected.resultHash)));
+  if (receipt.status !== "success" || !match || extra || match.args.txId === 0n) {
+    throw new Error("The receipt does not prove one matching Bloxchain lifecycle event");
+  }
+  return match.args.txId;
+}
+
+function reviewedCall(transaction: Pick<Transaction, "to" | "from" | "value" | "input">,
+  policy: GovernancePolicy, sender: Address) {
+  if (!transaction.to || getAddress(transaction.to) !== policy.account || getAddress(transaction.from) !== sender || transaction.value !== 0n) {
+    throw new Error("Bloxchain transaction sender, account, or attached value differs from the approved policy");
+  }
+  return decodeFunctionData({ abi: executionAbi, data: transaction.input });
+}
 
 const registrationSelector = toFunctionSelector(registryAbi[0]);
 const registrationLifetime = 30n * 24n * 60n * 60n;
@@ -119,18 +150,77 @@ async function register(args: string[]) {
   const signer = privateKeyToAccount(privateKey as Hex);
   if (signer.address !== requester) throw new Error("Signer must match the requester used in simulation");
   const wallet = createWalletClient({ account: signer, chain: sepolia, transport: http(url, { timeout: 8000 }) });
-  const knownPending = new Set(await controller.getPendingTransactions());
   const hash = await wallet.writeContract({ ...simulation.request, account: signer });
   console.log(JSON.stringify({ hash, state: "submitted" }));
-  const receipt = await client.waitForTransactionReceipt({ hash, timeout: 60_000 });
-  if (receipt.status !== "success") throw new Error("Governed request reverted");
-  const pending = (await controller.getPendingTransactions()).filter((id) => !knownPending.has(id));
-  const matches = (await Promise.all(pending.map((id) => controller.getTransaction(id)))).filter(({ params, status }) =>
-    status === TxStatus.PENDING && getAddress(params.requester) === requester && getAddress(params.target) === registry &&
-    params.executionSelector === call.selector && params.executionParams === call.parameters
-  );
-  if (matches.length !== 1 || !matches[0]) throw new Error("Request is mined but could not be matched to one pending operation");
-  console.log(JSON.stringify({ hash, state: "pending", requestId: String(matches[0].txId), releaseTime: String(matches[0].releaseTime) }));
+  await client.waitForTransactionReceipt({ hash, timeout: 60_000 });
+  console.log(JSON.stringify(await registrationProof(hash, label, getAddress(owner), getAddress(resolver), undefined, {
+    account, requester, registry, operationType, client, controller,
+  }), null, 2));
+}
+
+type ProofContext = Omit<Awaited<ReturnType<typeof governanceContext>>, "url">;
+
+async function assertCurrentRegistration(client: ProofContext["client"], registry: Address, label: string,
+  owner: Address, resolver: Address) {
+  const [currentOwner, currentResolver] = await Promise.all([
+    client.readContract({ address: registry, abi: registryAbi, functionName: "findOwner", args: [label] }),
+    client.readContract({ address: registry, abi: registryAbi, functionName: "getResolver", args: [label] }),
+  ]);
+  if (getAddress(currentOwner) !== owner || getAddress(currentResolver) !== resolver) {
+    throw new Error("Bloxchain completed the request but the current ENS owner or resolver does not match");
+  }
+}
+
+
+async function registrationProof(hash: Hex, label: string, owner: Address, resolver: Address, approval: Hex | undefined,
+  policy: ProofContext) {
+  const { client, controller, account, requester, registry, operationType } = policy;
+  const [receipt, transaction, tip] = await Promise.all([
+    client.getTransactionReceipt({ hash }), client.getTransaction({ hash }), client.getBlock(),
+  ]);
+  const id = governedReceiptId(receipt, policy);
+  const record = await controller.getTransaction(id);
+  const inspected = inspectRegistration(record, { id, label, owner, resolver, registry, requester, operation: operationType }, tip.timestamp);
+  const request = reviewedCall(transaction, policy, requester);
+  const params = record.params;
+  if (request.functionName !== "executeWithTimeLock" || getAddress(request.args[0]) !== registry ||
+      request.args[1] !== params.value || request.args[2] !== params.executionSelector ||
+      request.args[3] !== params.executionParams || request.args[4] !== params.gasLimit ||
+      request.args[5].toLowerCase() !== operationType.toLowerCase()) {
+    throw new Error("The mined request calldata differs from the stored registration");
+  }
+
+  const details = { chainId: sepolia.id, account, registry, label, owner, resolver, requestId: String(id),
+    releaseTime: String(record.releaseTime), state: inspected.state, requestHash: hash,
+    requestExplorer: `https://sepolia.etherscan.io/tx/${hash}`,
+  };
+  if (inspected.state === "completed") await assertCurrentRegistration(client, registry, label, owner, resolver);
+  if (!approval) return details;
+  if (inspected.state !== "completed") throw new Error("Bloxchain has not executed the registration");
+  const [approvalReceipt, approvalTx] = await Promise.all([
+    client.getTransactionReceipt({ hash: approval }), client.getTransaction({ hash: approval }),
+  ]);
+  const sender = getAddress(setting("CLADE_BLOX_APPROVER"));
+  if (sender === requester || sender === zeroAddress) throw new Error("Use a verified approver separate from the requester");
+  governedReceiptId(approvalReceipt, policy, { id, resultHash: record.resultHash });
+  const executed = reviewedCall(approvalTx, policy, sender);
+  const block = await client.getBlock({ blockNumber: approvalReceipt.blockNumber });
+  if (executed.functionName !== "approveTimeLockExecution" || executed.args[0] !== id ||
+      block.timestamp < record.releaseTime || block.timestamp >= inspected.expiry) {
+    throw new Error("The approval or resulting ENS registry state does not match the reviewed registration");
+  }
+  return { ...details, approvalHash: approval, approvalExplorer: `https://sepolia.etherscan.io/tx/${approval}`,
+    approvalTime: String(block.timestamp) };
+}
+
+async function verify(args: string[]) {
+  const [hash, label, owner, resolver, approval, extra] = args;
+  if (!hash || !isHex(hash) || !isHash(hash) || !label || !owner || !resolver || extra ||
+      (approval && (!isHex(approval) || !isHash(approval)))) {
+    throw new Error("Usage: pnpm governance:verify <request-hash> <agent-label> <owner> <resolver> [approval-hash]");
+  }
+  console.log(JSON.stringify(await registrationProof(hash, label, getAddress(owner), getAddress(resolver),
+    approval as Hex | undefined, await governanceContext()), null, 2));
 }
 
 async function approve(args: string[]) {
@@ -148,13 +238,7 @@ async function approve(args: string[]) {
     releaseTime: String(record.releaseTime), expiry: String(inspected.expiry) };
 
   if (inspected.state === "completed") {
-    const [currentOwner, currentResolver] = await Promise.all([
-      client.readContract({ address: registry, abi: registryAbi, functionName: "findOwner", args: [label] }),
-      client.readContract({ address: registry, abi: registryAbi, functionName: "getResolver", args: [label] }),
-    ]);
-    if (getAddress(currentOwner) !== owner || getAddress(currentResolver) !== resolver) {
-      throw new Error("Bloxchain completed the request but the current ENS owner or resolver does not match");
-    }
+    await assertCurrentRegistration(client, registry, label, owner, resolver);
     console.log(JSON.stringify({ ...details, state: "completed" }, null, 2));
     return;
   }
@@ -180,6 +264,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   try {
     const args = process.argv.slice(2);
     if (args[0] === "--approve") await approve(args.slice(1));
+    else if (args[0] === "--verify") await verify(args.slice(1));
     else await register(args);
   } catch (error) {
     console.error(error instanceof Error ? error.message : "Bloxchain request failed");

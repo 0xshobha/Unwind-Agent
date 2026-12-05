@@ -21,9 +21,11 @@ export type Settlement = {
 export type LedgerEntry = Settlement & {
   classification: "team" | "independent" | "unclassified";
   consensusTimestamp: string | null;
+  hcsSequence?: string;
 };
 
 export type LedgerSnapshot = {
+  externalPayerCount: number;
   externalRevenueTinybar: string;
   externalCostTinybar: string;
   unclassifiedCostTinybar: string;
@@ -35,6 +37,7 @@ export type EpochDecision = {
   accounts: {
     account: string;
     label: string;
+    role?: "quant" | "forge";
     action: "keep" | "pause";
     census: "active" | "paused";
     reason: string;
@@ -42,7 +45,11 @@ export type EpochDecision = {
     revenueTinybar: string;
     costTinybar: string;
     balanceTinybar: string;
+    balanceSnapshotTimestamp?: string;
     externalOrders: number;
+    skill?: number | null;
+    gradedForecasts?: number;
+    fitnessTinybar?: string;
   }[];
   childCandidate: { parent: string; priceTinybar: string; seedTinybar: string } | null;
 };
@@ -71,7 +78,26 @@ export type FleetRetirement = {
 
 export type FleetSnapshot = {
   decision: EpochDecision | null;
+  epochs: { decision: EpochDecision; publication: { topic: string; sequence: string } | null }[];
   births: FleetBirth[];
   retirements: FleetRetirement[];
   epochPublication: { topic: string; sequence: string } | null;
+};
+
+export type TreasurySettlement = {
+  hash: string;
+  transaction: string;
+  consensusTimestamp: string;
+  treasury: string;
+  inputTinybar: string;
+  receivedSauceAtomic: string;
+  chargedFeeTinybar: string;
+};
+
+
+export type TreasurySwapFailure = {
+  hash: string;
+  owner: string;
+  consensusTimestamp: string;
+  result: string;
 };

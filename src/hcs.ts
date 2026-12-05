@@ -1,5 +1,7 @@
 import { Client, Hbar, PrivateKey, TopicMessageSubmitTransaction, Transaction } from "@hiero-ledger/sdk";
 import { normalizeTransactionId, openLedger, parseAccountList } from "./ledger.ts";
+import { mirrorReachedWatermark } from "./hedera-mirror.ts";
+import { expiredPublicationWatermark, observedMessageSequence } from "./hcs-evidence.ts";
 import { isEntityId } from "./token-report.ts";
 
 function setting(name: string): string {
@@ -14,38 +16,13 @@ function entity(name: string): string {
   return value;
 }
 
-async function observedMessageSequence(topic: string, transaction: string, payload: Uint8Array) {
-  const root = "https://testnet.mirrornode.hedera.com/api/v1";
-  const response = await fetch(`${root}/transactions/${transaction}`, { signal: AbortSignal.timeout(5000) });
-  if (response.status === 404) return;
-  if (!response.ok) throw new Error("Could not check the queued HCS transaction");
-  const body = await response.json();
-  const row = body?.transactions?.find((item: { transaction_id: string; nonce: number }) =>
-    item.transaction_id === transaction && item.nonce === 0
-  );
-  if (!row) return;
-  if (row.result !== "SUCCESS") throw new Error(`Queued HCS transaction failed: ${row.result}`);
-  if (row.name !== "CONSENSUSSUBMITMESSAGE" || row.entity_id !== topic ||
-      typeof row.consensus_timestamp !== "string" || !/^\d{1,12}\.\d{9}$/.test(row.consensus_timestamp)) {
-    throw new Error("Queued transaction does not match the expected HCS topic");
-  }
-
-  const message = await fetch(`${root}/topics/messages/${row.consensus_timestamp}`, { signal: AbortSignal.timeout(5000) });
-  if (!message.ok) throw new Error("HCS transaction confirmed; message indexing is still pending");
-  const item = await message.json();
-  if (item.topic_id !== topic || !Number.isSafeInteger(item.sequence_number) || item.sequence_number < 1 ||
-      typeof item.message !== "string" || item.message !== Buffer.from(payload).toString("base64")) {
-    throw new Error("Mirror Node returned an invalid HCS message reference");
-  }
-  return String(item.sequence_number);
-}
-
 async function publish() {
   const kind = process.argv[2] ?? "settlement";
-  if (kind !== "settlement" && kind !== "birth" && kind !== "retirement" && kind !== "epoch") {
-    throw new Error("Usage: pnpm publish:hcs [settlement|birth|retirement|epoch]");
+  if (kind !== "settlement" && kind !== "birth" && kind !== "retirement" && kind !== "epoch" && kind !== "treasury" && kind !== "market") {
+    throw new Error("Usage: pnpm publish:hcs [settlement|birth|retirement|epoch|treasury|market]");
   }
-  const topic = entity(kind === "settlement" ? "CLADE_HCS_TOPIC" : "CLADE_GENEALOGY_TOPIC");
+  const topic = entity(kind === "settlement" ? "CLADE_HCS_TOPIC" : kind === "treasury" || kind === "market" ? "CLADE_TREASURY_AUDIT_TOPIC" : "CLADE_GENEALOGY_TOPIC");
+  const independentlyIndexed = kind === "epoch" || kind === "treasury" || kind === "market";
   const account = entity("CLADE_HCS_OPERATOR");
   const feeTinybar = setting("CLADE_HCS_MAX_FEE_TINYBAR");
   if (!/^[1-9]\d{0,9}$/.test(feeTinybar)) throw new Error("Set a positive HCS fee cap in tinybars");
@@ -54,17 +31,19 @@ async function publish() {
   const team = parseAccountList(process.env.CLADE_TEAM_ACCOUNTS);
   if (process.env.CLADE_PAY_TO) team.add(entity("CLADE_PAY_TO"));
   const paymentPath = process.env.CLADE_LEDGER_PATH ?? "data/ledger.sqlite";
-  const path = kind === "settlement" ? paymentPath : process.env.CLADE_SELECTOR_PATH ?? paymentPath;
+  const path = kind === "settlement" || kind === "treasury" || kind === "market" ? paymentPath : process.env.CLADE_SELECTOR_PATH ?? paymentPath;
   const ledger = openLedger(path, team, parseAccountList(process.env.CLADE_INDEPENDENT_ACCOUNTS));
   const queues = {
     birth: ledger.birthPublications,
     retirement: ledger.retirementPublications,
     settlement: ledger.settlementPublications,
     epoch: ledger.epochPublications,
+    treasury: ledger.treasuryPublications,
+    market: ledger.marketPublications,
   };
-  const events = { birth: "BIRTH", retirement: "DEATH", epoch: "EPOCH" } as const;
+  const events = { birth: "BIRTH", retirement: "DEATH", epoch: "EPOCH", treasury: "TREASURY_SWAP", market: "MARKET" } as const;
   const queue = queues[kind];
-  const client = Client.forTestnet().setOperator(account, key);
+  const client = Client.forTestnet().setOperator(account, key).setDefaultRegenerateTransactionId(false);
 
   try {
     const next = queue.next(topic);
@@ -72,44 +51,78 @@ async function publish() {
       console.log(`No verified ${kind} is waiting for HCS publication`);
       return;
     }
-    const message = JSON.stringify(kind === "settlement"
+    const message = JSON.stringify(kind === "settlement" || kind === "market"
       ? { v: 1, ...next.entry }
       : { v: 1, event: events[kind], ...next.entry });
-    if (!next.signed) {
-      let transaction = new TopicMessageSubmitTransaction()
-        .setTopicId(topic).setMessage(message).setMaxChunks(1)
+    async function sign(payload: string | Uint8Array) {
+      let candidate = new TopicMessageSubmitTransaction()
+        .setTopicId(topic).setMessage(payload).setMaxChunks(1)
         .setMaxTransactionFee(Hbar.fromTinybars(feeTinybar))
         .freezeWith(client);
-      transaction = await transaction.sign(key);
-      if (submitKey) transaction = await transaction.sign(PrivateKey.fromStringECDSA(submitKey));
-      if (!transaction.transactionId) throw new Error("No transaction ID was assigned");
-      queue.prepare(topic, next.source, transaction.transactionId.toString(), transaction.toBytes());
+      candidate = await candidate.sign(key);
+      if (submitKey) candidate = await candidate.sign(PrivateKey.fromStringECDSA(submitKey));
+      if (!candidate.transactionId) throw new Error("No transaction ID was assigned");
+      return { candidate, id: normalizeTransactionId(candidate.transactionId.toString()) };
+    }
+
+    if (!next.signed) {
+      const { candidate, id } = await sign(message);
+      queue.prepare(topic, next.source, id, candidate.toBytes());
     }
 
     const prepared = queue.next(topic);
     if (!prepared?.signed || !prepared.transaction || prepared.source !== next.source) {
       throw new Error("HCS queue changed during publication; rerun the command");
     }
-    const transaction = Transaction.fromBytes(prepared.signed);
-    if (!(transaction instanceof TopicMessageSubmitTransaction) ||
-        !transaction.transactionId || normalizeTransactionId(transaction.transactionId.toString()) !== prepared.transaction ||
-        transaction.topicId?.toString() !== topic || !transaction.message ||
-        (kind === "epoch" && !Buffer.from(transaction.message).equals(Buffer.from(message)))) {
+    const queued = Transaction.fromBytes(prepared.signed);
+    if (!(queued instanceof TopicMessageSubmitTransaction) ||
+        !queued.transactionId || normalizeTransactionId(queued.transactionId.toString()) !== prepared.transaction ||
+        queued.topicId?.toString() !== topic || !queued.message ||
+        (independentlyIndexed && !Buffer.from(queued.message).equals(Buffer.from(message)))) {
       throw new Error("Stored HCS transaction does not match the queued event");
     }
 
-    let sequence = await observedMessageSequence(topic, prepared.transaction, transaction.message);
+    let current = queued;
+    let id = prepared.transaction;
+    const payload = queued.message;
+    let observation = await observedMessageSequence(topic, id, payload);
+    const validStart = queued.transactionId.validStart?.seconds.toNumber();
+    if (validStart === undefined) throw new Error("The queued HCS transaction has no valid start time");
+    const watermark = expiredPublicationWatermark(validStart, queued.transactionValidDuration);
+    if (observation.state !== "published" && watermark !== undefined) {
+      if (!await mirrorReachedWatermark(watermark)) throw new Error("Waiting for Mirror Node to index past the expired HCS transaction");
+      observation = await observedMessageSequence(topic, id, payload);
+      if (observation.state !== "published") {
+        const replacement = await sign(payload);
+        if (!queue.replace(topic, prepared.source, id, replacement.id, replacement.candidate.toBytes())) {
+          throw new Error("HCS queue changed during replacement; rerun the command");
+        }
+        current = replacement.candidate;
+        id = replacement.id;
+        observation = { state: "missing" };
+      }
+    }
+    if (observation.state !== "published" && id === prepared.transaction &&
+        Date.now() >= (validStart + queued.transactionValidDuration + 1) * 1000) {
+      throw new Error("Waiting for the expired HCS transaction to clear the indexing grace period");
+    }
+    if (observation.state === "failed") throw new Error(`Queued HCS transaction failed: ${observation.result}`);
+
+    let sequence = observation.state === "published" ? observation.sequence : undefined;
     if (!sequence) {
-      const submission = await transaction.execute(client);
+      const submission = await current.execute(client);
       const receipt = await submission.getReceipt(client);
       if (!receipt.topicSequenceNumber) throw new Error("No HCS sequence number was returned");
-      sequence = kind === "epoch"
-        ? await observedMessageSequence(topic, prepared.transaction, transaction.message)
-        : receipt.topicSequenceNumber.toString();
-      if (!sequence) throw new Error("HCS receipt is available; rerun after the epoch message is indexed");
+      if (independentlyIndexed) {
+        const verified = await observedMessageSequence(topic, id, payload);
+        if (verified.state !== "published") throw new Error("HCS receipt is available; rerun after the message is indexed");
+        sequence = verified.sequence;
+      } else {
+        sequence = receipt.topicSequenceNumber.toString();
+      }
     }
-    queue.complete(topic, prepared.source, prepared.transaction, sequence);
-    console.log(JSON.stringify({ topic, sequence, transaction: prepared.transaction, [kind]: prepared.source }));
+    queue.complete(topic, prepared.source, id, sequence);
+    console.log(JSON.stringify({ topic, sequence, transaction: id, [kind]: prepared.source }));
   } finally {
     client.close();
     ledger.close();

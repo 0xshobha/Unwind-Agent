@@ -1,4 +1,5 @@
 import { birthFeeCap } from "./birth-policy.ts";
+import { fitness } from "./forecast.ts";
 import type { EpochDecision } from "./contracts.ts";
 
 export const epochSeconds = 3 * 60 * 60;
@@ -7,47 +8,39 @@ export function inferencePriceFloor(cost: bigint) {
   return (3n * cost + 1n) / 2n;
 }
 
-export function liveBalanceForClosedEpoch(input: unknown, account: string, close: number): bigint | undefined {
-  const item = input as {
-    account?: unknown; created_timestamp?: unknown; deleted?: unknown; balance?: { balance?: unknown };
-  } | null;
-  if (!item || item.account !== account || item.deleted !== false || typeof item.created_timestamp !== "string" ||
-      !/^\d{1,12}\.\d{9}$/.test(item.created_timestamp)) {
-    throw new Error(`Invalid Mirror Node account state for ${account}`);
-  }
-  const created = BigInt(item.created_timestamp.replace(".", ""));
-  if (created >= BigInt(close) * 1_000_000_000n) return;
-  const balance = item.balance?.balance;
-  if (typeof balance !== "number" || !Number.isSafeInteger(balance) || balance < 0) {
-    throw new Error(`Invalid Mirror Node balance for ${account}`);
-  }
-  return BigInt(balance);
-}
-
 export type AgentEconomics = {
   label: string;
   account: string;
+  role?: "quant" | "forge";
   price: bigint;
   minimumPrice: bigint;
   maximumPrice: bigint;
   balance: bigint;
+  balanceSnapshotTimestamp?: string;
   revenue: bigint;
   costs: bigint;
   externalOrders: number;
+  skill?: number | null;
+  gradedForecasts?: number;
   status: "active" | "paused";
 };
+
+export function fleetRole(agent: { role?: "quant" | "forge"; label: string }) {
+  return agent.role ?? (agent.label === "forge" ? "forge" : "quant");
+}
 
 export function selectEpoch(
   epoch: number, agents: AgentEconomics[], previous?: EpochDecision, seed = 400_000_000n,
 ): EpochDecision {
   const profit = (agent: AgentEconomics) => agent.revenue - agent.costs;
-  const rank = agents.filter(({ status }) => status === "active").sort((a, b) => {
-    const difference = profit(b) - profit(a);
+  const rank = agents.filter((agent) => agent.status === "active" && fleetRole(agent) === "quant").sort((a, b) => {
+    const difference = fitness(profit(b), b.skill) - fitness(profit(a), a.skill);
     return difference === 0n ? a.account.localeCompare(b.account) : difference > 0n ? 1 : -1;
   });
   const previousAccounts = previous?.epoch === epoch - 1 ? previous.accounts : [];
-  const previousWeakest = (previousAccounts ?? []).filter(({ census }) => census === "active").sort((a, b) => {
-    const difference = BigInt(a.revenueTinybar) - BigInt(a.costTinybar) - BigInt(b.revenueTinybar) + BigInt(b.costTinybar);
+  const previousWeakest = (previousAccounts ?? []).filter((agent) => agent.census === "active" && fleetRole(agent) === "quant").sort((a, b) => {
+    const difference = fitness(BigInt(a.revenueTinybar) - BigInt(a.costTinybar), a.skill) -
+      fitness(BigInt(b.revenueTinybar) - BigInt(b.costTinybar), b.skill);
     return difference === 0n ? b.account.localeCompare(a.account) : difference > 0n ? 1 : -1;
   })[0];
   const atRisk = new Map<string, string>();
@@ -58,7 +51,7 @@ export function selectEpoch(
     } else if (agent.externalOrders === 0 && earlier?.externalOrders === 0) {
       atRisk.set(agent.account, "No verified outside orders for two consecutive epochs");
     } else if (rank.at(-1)?.account === agent.account && previousWeakest?.account === agent.account) {
-      atRisk.set(agent.account, "Lowest verified operating profit for two consecutive epochs");
+      atRisk.set(agent.account, "Lowest operating fitness for two consecutive epochs");
     }
   }
   const paused = new Set(rank.slice().reverse().filter(({ account }) => atRisk.has(account))
@@ -79,7 +72,11 @@ export function selectEpoch(
       }
       next = keepPriceInBounds(next, agent);
       return {
+        skill: agent.skill ?? null,
+        gradedForecasts: agent.gradedForecasts ?? 0,
+        fitnessTinybar: String(fitness(profit(agent), agent.skill) / 1_000_000n),
         label: agent.label,
+        role: fleetRole(agent),
         account: agent.account,
         action: pause ? "pause" : "keep",
         census: agent.status,
@@ -89,6 +86,7 @@ export function selectEpoch(
         revenueTinybar: String(agent.revenue),
         costTinybar: String(agent.costs),
         balanceTinybar: String(agent.balance),
+        ...(agent.balanceSnapshotTimestamp ? { balanceSnapshotTimestamp: agent.balanceSnapshotTimestamp } : {}),
         externalOrders: agent.externalOrders,
       };
     }),

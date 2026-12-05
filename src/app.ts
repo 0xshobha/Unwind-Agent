@@ -1,28 +1,53 @@
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { HTTPFacilitatorClient, x402ResourceServer, type FacilitatorClient, type RoutesConfig } from "@x402/core/server";
-import { paymentMiddleware } from "@x402/express";
+import { HTTPFacilitatorClient, x402HTTPResourceServer, x402ResourceServer, type FacilitatorClient, type RoutesConfig } from "@x402/core/server";
+import { paymentMiddlewareFromHTTPServer } from "@x402/express";
 import { ExactHederaScheme } from "@x402/hedera/exact/server";
 import express, { type ErrorRequestHandler } from "express";
-import { createPaidFetch } from "./buyer.ts";
+import { createPaidFetch, PaidRequestError } from "./buyer.ts";
+import { createControlTopic } from "./control-topic.ts";
+import { ledgerCsv } from "./ledger-csv.ts";
+import { hbarCloses, makeForecast, marketSource } from "./forecast.ts";
 import type { FleetSnapshot } from "./contracts.ts";
-import { createInference, parseFacts, parseSignal } from "./inference.ts";
-import { openLedger, parseAccountList } from "./ledger.ts";
+import { createInference, factsFromReport, parseFacts, parseSignal } from "./inference.ts";
+import { openLedger, parseAccountList, summarizeLedgers, type LedgerEntries } from "./ledger.ts";
 import { inferencePriceFloor } from "./selector.ts";
 import { getTokenReport, isEntityId, TokenReportError } from "./token-report.ts";
+import { unsignedWalletPayment } from "./wallet-payment.ts";
 
 export async function createCladeService(env: NodeJS.ProcessEnv, dependencies: {
   facilitator?: FacilitatorClient;
   mirrorFetch?: typeof fetch;
+  additionalQuants?: ReadonlyMap<string, express.Express>;
+  fleetLedgers?: readonly LedgerEntries[];
 } = {}) {
+  const publicOrigin = env.CLADE_PUBLIC_ORIGIN ? new URL(env.CLADE_PUBLIC_ORIGIN) : undefined;
+  if (publicOrigin && (publicOrigin.protocol !== "https:" || publicOrigin.href !== `${publicOrigin.origin}/`)) {
+    throw new Error("CLADE_PUBLIC_ORIGIN must be a bare HTTPS origin");
+  }
+  const publicForge = env.CLADE_FORGE_PUBLIC === "1";
   const payTo = env.CLADE_PAY_TO;
   const priceTinybar = env.CLADE_PRICE_TINYBAR ?? "5000000";
-  const route = "/a/quant/tokens/:tokenId";
-  const decisionRoute = "/a/quant/decide";
+  const quantLabel = env.CLADE_QUANT_LABEL ?? "quant";
+  if (!/^quant(?:-[a-z0-9][a-z0-9-]{0,23})?$/.test(quantLabel)) throw new Error("Invalid Quant route label");
+  const route = `/a/${quantLabel}/tokens/:tokenId` as const;
+  const forecastEnabled = env.CLADE_HBAR_FORECAST === "1";
+  const decisionRoute = `/a/${quantLabel}/decide`;
   const forgeRoute = "/a/forge/assess";
   const enforceSelector = env.CLADE_SELECTOR_ENFORCE === "1";
   const genealogyTopic = env.CLADE_GENEALOGY_TOPIC;
+  const ledgerTopic = env.CLADE_HCS_TOPIC;
+  const controlTopic = env.CLADE_CONTROL_TOPIC;
+  const controlOperator = env.CLADE_CONTROL_OPERATOR;
+  if (controlTopic || controlOperator) {
+    if (![controlTopic, controlOperator].every((value) => value && isEntityId(value) && value !== "0.0.0")) {
+      throw new Error("Configure both a Hedera testnet control topic and operator account");
+    }
+  }
+  const control = controlTopic && controlOperator ? createControlTopic(controlTopic, controlOperator, dependencies.mirrorFetch) : undefined;
+  const reportOnly = env.CLADE_REPORT_ONLY === "1";
+  const walletProject = reportOnly ? undefined : env.CLADE_WALLETCONNECT_PROJECT_ID;
 
   function required(name: string) {
     const value = env[name];
@@ -40,8 +65,16 @@ export async function createCladeService(env: NodeJS.ProcessEnv, dependencies: {
     throw new Error("CLADE_PAY_TO must be a Hedera testnet account ID");
   }
   if (!/^[1-9]\d{0,17}$/.test(priceTinybar)) throw new Error("CLADE_PRICE_TINYBAR must be a positive tinybar amount");
-  if (genealogyTopic !== undefined && (!isEntityId(genealogyTopic) || genealogyTopic === "0.0.0")) {
-    throw new Error("CLADE_GENEALOGY_TOPIC must be a Hedera testnet topic ID");
+  for (const [name, topic] of [["CLADE_GENEALOGY_TOPIC", genealogyTopic], ["CLADE_HCS_TOPIC", ledgerTopic]]) {
+    if (topic !== undefined && (!isEntityId(topic) || topic === "0.0.0")) {
+      throw new Error(`${name} must be a Hedera testnet topic ID`);
+    }
+  }
+  if (reportOnly && (!payTo || env.CLADE_LLM_ENDPOINT || env.CLADE_FORGE_URL)) {
+    throw new Error("Report-only mode requires a testnet recipient and a separate process from Quant decisions and Forge inference");
+  }
+  if (walletProject && (!payTo || !/^[a-f0-9]{32}$/i.test(walletProject))) {
+    throw new Error("Wallet checkout requires a testnet recipient and a WalletConnect project ID");
   }
 
   const provider = env.CLADE_LLM_ENDPOINT ? {
@@ -90,6 +123,17 @@ export async function createCladeService(env: NodeJS.ProcessEnv, dependencies: {
   const app = express();
   app.disable("x-powered-by");
 
+  if (reportOnly) {
+    app.get(route, (_request, response, next) => {
+      response.locals.reportRoute = true;
+      next();
+    });
+    app.use((request, response, next) => {
+      if (request.method === "GET" && response.locals.reportRoute) next();
+      else response.status(404).json({ error: "Route not available" });
+    });
+  }
+
   const web = new URL("../apps/web/out/", import.meta.url);
   const scriptHashes = new Set<string>();
   for (const page of ["index.html", "dashboard/index.html", "404.html"]) {
@@ -103,29 +147,53 @@ export async function createCladeService(env: NodeJS.ProcessEnv, dependencies: {
     response.set("Content-Security-Policy", [
       "default-src 'self'", "base-uri 'none'", "frame-ancestors 'none'", "form-action 'self'",
       `script-src 'self' ${[...scriptHashes].join(" ")}`,
+      ...(walletProject ? [
+        "connect-src 'self' https://relay.walletconnect.org wss://relay.walletconnect.org https://verify.walletconnect.org https://verify.walletconnect.com",
+        "frame-src https://verify.walletconnect.org https://verify.walletconnect.com", "img-src 'self' data:",
+      ] : []),
     ].join("; "));
     response.set("X-Content-Type-Options", "nosniff");
     next();
+  });
+  if (dependencies.additionalQuants?.size) app.use((request, response, next) => {
+    const label = /^\/a\/(quant-[a-z0-9-]+)\/(?:tokens\/[^/]+|decide)$/.exec(request.path)?.[1];
+    const quant = label && dependencies.additionalQuants?.get(label);
+    if (!quant) return next();
+    quant(request, response, next);
   });
   app.use(express.static(fileURLToPath(web)));
 
   app.get("/health", (_request, response) => {
     response.json({
       app: "clade", network: "hedera:testnet", payments: payTo ? "x402" : "disabled",
-      forge: Boolean(provider), paidDecisions: Boolean(forge),
+      forge: Boolean(provider) || publicForge, paidDecisions: Boolean(forge),
     });
   });
 
+  app.get("/api/control", (_request, response) => {
+    response.set("Cache-Control", "no-store").json(control?.status() ?? null);
+  });
+
+  function snapshot() {
+    const sources = [ledger.reportEntries, ...(dependencies.fleetLedgers ?? [])];
+    return summarizeLedgers(sources.map((entries) => entries(ledgerTopic)));
+  }
+
   app.get("/api/ledger", (_request, response) => {
     response.set("Cache-Control", "no-store");
-    response.json(ledger.snapshot());
+    response.json(snapshot());
+  });
+
+  app.get("/api/ledger.csv", (_request, response) => {
+    response.set("Cache-Control", "no-store");
+    response.attachment("clade-ledger.csv").type("text/csv").send(ledgerCsv(snapshot().entries));
   });
 
   app.get("/api/fleet", (_request, response) => {
     response.set("Cache-Control", "no-store");
     const decision = selector.latestEpoch() ?? null;
     response.json({
-      decision, births: selector.births(), retirements: selector.retirements(),
+      decision, epochs: selector.epochs(genealogyTopic), births: selector.births(), retirements: selector.retirements(),
       epochPublication: decision && genealogyTopic ? selector.epochPublication(decision.epoch, genealogyTopic) : null,
     } satisfies FleetSnapshot);
   });
@@ -145,22 +213,31 @@ export async function createCladeService(env: NodeJS.ProcessEnv, dependencies: {
     response.type("application/json").send(decision);
   });
 
-  function quantDecision() {
+  function fleetDecision() {
     return enforceSelector && payTo ? selector.latestEpoch()?.accounts.find(({ account }) => account === payTo) : undefined;
   }
 
-  function allowQuant(response: express.Response) {
+  function allowControl(response: express.Response) {
+    const status = control?.status();
+    if (!status?.paused) return true;
+    const error = status.ready ? `Paused by control topic #${status.sequence}` : "Waiting for the control topic";
+    response.status(503).json({ error });
+    return false;
+  }
+
+  function allowAgent(response: express.Response, agent: "Quant" | "Forge") {
+    if (!allowControl(response)) return false;
     if (payTo && selector.retirement(payTo)) {
-      response.status(410).json({ error: "Quant was retired by the selector" });
+      response.status(410).json({ error: `${agent} was retired by the selector` });
       return false;
     }
-    if (quantDecision()?.action !== "pause") return true;
-    response.status(503).json({ error: "Quant is paused by the selector" });
+    if (fleetDecision()?.action !== "pause") return true;
+    response.status(503).json({ error: `${agent} is paused by the selector` });
     return false;
   }
 
   app.get(route, (request, response, next) => {
-    if (!allowQuant(response)) return;
+    if (!allowAgent(response, "Quant")) return;
     if (!isEntityId(request.params.tokenId)) {
       response.status(400).json({ error: "Enter a Hedera token ID such as 0.0.1234" });
       return;
@@ -168,10 +245,10 @@ export async function createCladeService(env: NodeJS.ProcessEnv, dependencies: {
     next();
   });
 
-  if (provider || forge) app.use(express.json({ limit: "5kb" }));
+  if (provider || forge || walletProject) app.use(express.json({ limit: "5kb" }));
 
   if (forge) app.post(decisionRoute, (request, response, next) => {
-    if (!allowQuant(response)) return;
+    if (!allowAgent(response, "Quant")) return;
     if (typeof request.body?.tokenId !== "string" || !isEntityId(request.body.tokenId)) {
       response.status(400).json({ error: "Enter a Hedera token ID" });
       return;
@@ -180,6 +257,7 @@ export async function createCladeService(env: NodeJS.ProcessEnv, dependencies: {
   });
 
   if (provider) app.post(forgeRoute, (request, response, next) => {
+    if (!allowAgent(response, "Forge")) return;
     try {
       response.locals.facts = parseFacts(request.body);
     } catch {
@@ -188,6 +266,32 @@ export async function createCladeService(env: NodeJS.ProcessEnv, dependencies: {
     }
     next();
   });
+
+  if (publicForge) {
+    if (!forge || provider || forge.url.protocol !== "http:" || forge.url.hostname !== "127.0.0.1" ||
+        forge.url.pathname !== forgeRoute || forge.url.search || forge.url.hash || forge.url.username || forge.url.password) {
+      throw new Error("The public Forge route requires a dedicated loopback Forge service");
+    }
+    app.post(forgeRoute, async (request, response) => {
+      if (!allowControl(response)) return;
+      const headers = new Headers({ "Content-Type": "application/json", Accept: "application/json" });
+      const signed = request.get("payment-signature");
+      if (signed) headers.set("Payment-Signature", signed);
+      try {
+        const upstream = await fetch(forge.url, {
+          method: "POST", headers, body: JSON.stringify(request.body ?? null),
+          redirect: "error", signal: AbortSignal.timeout(45_000),
+        });
+        for (const name of ["payment-required", "payment-response"]) {
+          const header = upstream.headers.get(name);
+          if (header) response.set(name, header);
+        }
+        response.set("Cache-Control", "no-store").status(upstream.status).type("application/json").send(await upstream.text());
+      } catch {
+        response.status(502).json({ error: "Forge is temporarily unavailable" });
+      }
+    });
+  }
 
   if (payTo) {
     const facilitator = dependencies.facilitator ?? new HTTPFacilitatorClient({ url: "https://api.testnet.blocky402.com" });
@@ -205,28 +309,50 @@ export async function createCladeService(env: NodeJS.ProcessEnv, dependencies: {
     });
     await server.initialize();
 
-    const accepts = {
-      scheme: "exact", network: "hedera:testnet" as const, payTo,
-      price: { asset: "0.0.0", amount: priceTinybar },
+    const price = async () => {
+      const proposed = BigInt(fleetDecision()?.nextPriceTinybar ?? priceTinybar);
+      const floor = forge?.quoteFloor ?? 1n;
+      return { asset: "0.0.0", amount: String(proposed < floor ? floor : proposed) };
     };
-    const quantTerms = {
-      ...accepts,
-      price: async () => {
-        const proposed = BigInt(quantDecision()?.nextPriceTinybar ?? priceTinybar);
-        const floor = forge?.quoteFloor ?? 1n;
-        return { asset: "0.0.0", amount: String(proposed < floor ? floor : proposed) };
-      },
-    };
+    const accepts = { scheme: "exact", network: "hedera:testnet" as const, payTo, price };
+    if (walletProject) {
+      app.get("/api/wallet", (_request, response) => {
+        response.set("Cache-Control", "no-store").json({ projectId: walletProject, recipient: payTo });
+      });
+      app.post("/api/wallet/prepare", async (request, response) => {
+        if (!allowAgent(response, "Quant")) return;
+        const { buyer, tokenId, amount, recipient, feePayer } = request.body ?? {};
+        if (typeof buyer !== "string" || !isEntityId(buyer) || buyer === "0.0.0" ||
+            typeof tokenId !== "string" || !isEntityId(tokenId) || recipient !== payTo ||
+            typeof feePayer !== "string" || !isEntityId(feePayer) || new Set([buyer, recipient, feePayer]).size !== 3) {
+          response.status(400).json({ error: "Invalid Hedera payment details" });
+          return;
+        }
+        const quoted = await price();
+        if (amount !== quoted.amount || server.getSupportedKind(2, "hedera:testnet", "exact")?.extra?.feePayer !== feePayer) {
+          response.status(409).json({ error: "Payment quote changed. Request a fresh quote." });
+          return;
+        }
+        await getTokenReport(tokenId, dependencies.mirrorFetch);
+        response.set("Cache-Control", "no-store").json({ body: unsignedWalletPayment({ buyer, recipient, feePayer, amount }) });
+      });
+    }
     const routes: RoutesConfig = {
-      "GET /a/quant/tokens/[tokenId]": {
-        accepts: quantTerms,
+      [`GET /a/${quantLabel}/tokens/[tokenId]`]: {
+        accepts,
         description: "A Hedera testnet token-control report with Mirror Node evidence",
         mimeType: "application/json",
       },
     };
     if (provider) routes[`POST ${forgeRoute}`] = { accepts, description: "Forge token-control inference", mimeType: "application/json" };
-    if (forge) routes[`POST ${decisionRoute}`] = { accepts: quantTerms, description: "Quant assessment backed by paid Forge inference", mimeType: "application/json" };
-    app.use(paymentMiddleware(routes, server, undefined, undefined, false));
+    if (forge) routes[`POST ${decisionRoute}`] = { accepts, description: "Quant assessment backed by paid Forge inference", mimeType: "application/json" };
+    const httpServer = new x402HTTPResourceServer(server, routes);
+    if (publicOrigin) httpServer.onProtectedRequest(async (context) => {
+      const resource = new URL(publicOrigin);
+      resource.pathname = context.path;
+      context.adapter.getUrl = () => resource.href;
+    });
+    app.use(paymentMiddlewareFromHTTPServer(httpServer, undefined, undefined, false));
   }
 
   app.get(route, async (request, response) => {
@@ -235,6 +361,7 @@ export async function createCladeService(env: NodeJS.ProcessEnv, dependencies: {
   });
 
   if (provider) app.post(forgeRoute, async (_request, response) => {
+    if (!allowControl(response)) return;
     if (!ledger.reserveBudget("forge-provider-calls", 1n, provider.dailyLimit)) {
       response.status(429).json({ error: "Forge reached its daily inference limit" });
       return;
@@ -248,6 +375,7 @@ export async function createCladeService(env: NodeJS.ProcessEnv, dependencies: {
 
   if (forge && payTo) app.post(decisionRoute, async (request, response) => {
     const report = await getTokenReport(request.body.tokenId, dependencies.mirrorFetch);
+    if (!allowControl(response)) return;
     if (!ledger.reserveBudget("quant-inference-tinybar", forge.cap, forge.dailyLimit)) {
       response.status(429).json({ error: "Quant reached its daily inference limit" });
       return;
@@ -255,16 +383,25 @@ export async function createCladeService(env: NodeJS.ProcessEnv, dependencies: {
     try {
       const { response: inference, settlement, amountTinybar } = await forge.pay(forge.url, {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          tokenId: report.tokenId, status: report.status, restrictions: report.restrictions,
-          controls: report.controls.map(({ capability }) => capability),
-        }),
+        body: JSON.stringify(factsFromReport(report)),
       });
       ledger.record({
         transaction: settlement.transaction, from: payTo, to: forge.supplier, amountTinybar, kind: "cost",
       });
-      response.json({ report, assessment: parseSignal(await inference.json()), inferenceTransaction: settlement.transaction });
-    } catch {
+      const assessment = parseSignal(await inference.json());
+      const now = Math.floor(Date.now() / 1000);
+      const closes = forecastEnabled ? await hbarCloses(now).catch(() => undefined) : undefined;
+      const forecast = closes && makeForecast(closes, now);
+      if (forecast) ledger.recordForecast(payTo, forecast);
+      response.json({ report, assessment, inferenceTransaction: settlement.transaction,
+        ...(forecast ? { forecast: { ...forecast, source: marketSource } } : {}),
+      });
+    } catch (error) {
+      if (error instanceof PaidRequestError && (error.status === 429 || error.status === 503)) {
+        const message = error.status === 429 ? "Forge reached its daily inference limit" : "Forge is paused or awaiting control state";
+        response.status(error.status).json({ error: message });
+        return;
+      }
       response.status(502).json({ error: "Quant could not complete the paid inference request" });
     }
   });
@@ -283,9 +420,20 @@ export async function createCladeService(env: NodeJS.ProcessEnv, dependencies: {
     response.status(500).json({ error: "Unexpected server error" });
   };
   app.use(handleError);
+  let poll: Promise<void> | undefined;
+  function refreshControl() {
+    if (!control) return;
+    poll ??= control.poll().catch(() => undefined).finally(() => { poll = undefined; });
+  }
+  const controlTimer = control ? setInterval(refreshControl, 3000) : undefined;
+  controlTimer?.unref();
+  refreshControl();
   return {
     app, reconcile, paid: Boolean(payTo),
+    ledgerEntries: ledger.reportEntries,
+    spendingAllowed: () => !control?.status().paused,
     close() {
+      clearInterval(controlTimer);
       if (selector !== ledger) selector.close();
       ledger.close();
     },

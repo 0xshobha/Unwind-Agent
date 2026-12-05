@@ -1,3 +1,4 @@
+import type { TokenReport } from "./contracts.ts";
 import { isEntityId } from "./token-report.ts";
 
 type Signal = "REVIEW" | "WAIT" | "AVOID";
@@ -17,6 +18,10 @@ export type TokenFacts = {
   restrictions: string[];
   controls: string[];
 };
+
+export function factsFromReport({ tokenId, status, restrictions, controls }: TokenReport): TokenFacts {
+  return { tokenId, status, restrictions, controls: controls.map(({ capability }) => capability) };
+}
 
 export function parseFacts(value: unknown): TokenFacts {
   if (

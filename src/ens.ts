@@ -7,6 +7,24 @@ import { isEntityId } from "./token-report.ts";
 export const universalResolver = getAddress("0xeeeeeeeE14D718C2B47D9923Deab1335E144EeEe".toLowerCase());
 const hederaCoinType = toCoinType(296);
 const hbarPreference = "0x0001000002012800";
+
+export function hasHbarPreference(value: string) {
+  if (!/^0x(?:[a-f0-9]{2})*$/i.test(value)) return false;
+  const record = Buffer.from(value.slice(2), "hex");
+  let includesHbar = false;
+  for (let i = 0; i < record.length;) {
+    if (i + 6 > record.length || record.readUInt16BE(i) !== 1) return false;
+    const chainLength = record[i + 4]!;
+    const lengthOffset = i + 5 + chainLength;
+    const addressLength = record[lengthOffset];
+    if (addressLength === undefined || (chainLength === 0 && addressLength === 0)) return false;
+    const end = lengthOffset + 1 + addressLength;
+    if (end > record.length) return false;
+    if (record.subarray(i, end).toString("hex") === hbarPreference.slice(2)) includesHbar = true;
+    i = end;
+  }
+  return includesHbar;
+}
 const universalAbi = parseAbi(["function resolve(bytes name, bytes data) view returns (bytes result, address resolver)"]);
 const dataAbi = parseAbi(["function data(bytes32 node, string key) view returns (bytes)"]);
 const setterAbi = parseAbi([
@@ -64,17 +82,18 @@ export async function discoverAgent(input: string, namespace: string, trustedOri
     }),
   ]);
   if (status !== "active" || !context || !address) throw new Error("Agent is inactive or missing ENS identity records");
-  if (decodeFunctionResult({ abi: dataAbi, functionName: "data", data: data[0] }) !== hbarPreference) {
+  if (!hasHbarPreference(decodeFunctionResult({ abi: dataAbi, functionName: "data", data: data[0] }))) {
     throw new Error("Agent must advertise Clade's Hedera testnet HBAR payment preference");
   }
   const id = agentId(idRecord);
+  const endpoint = paymentEndpoint(endpointRecord, new URL(trustedOrigin).origin);
   const [verified, recipient, registrationUri] = await Promise.all([
-    text(verificationKey(id)), hederaAccount(getAddress(address)), verifyIdentityWallet(id, address),
+    text(verificationKey(id)), hederaAccount(getAddress(address)), verifyIdentityWallet(id, address, endpoint, name),
   ]);
   if (!verified || recipient !== accountRecord) throw new Error("ENS and Hedera account records do not agree");
   return {
     name, context, recipient, registrationUri, agentId: String(id),
-    endpoint: paymentEndpoint(endpointRecord, new URL(trustedOrigin).origin),
+    endpoint,
     priceTinybar: validPrice(priceRecord),
   };
 }
@@ -93,7 +112,7 @@ export async function prepareAgentRecords(input: {
   const [recipient, resolver] = await Promise.all([
     hederaAccount(wallet),
     client.getEnsResolver({ name, universalResolverAddress: universalResolver }),
-    verifyIdentityWallet(id, wallet),
+    verifyIdentityWallet(id, wallet, endpoint, name),
   ]);
   const dnsName = bytesToHex(packetToBytes(name));
   const text: Record<string, string> = {

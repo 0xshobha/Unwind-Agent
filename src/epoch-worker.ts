@@ -1,0 +1,64 @@
+import { execFile } from "node:child_process";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
+import { openLedger } from "./ledger.ts";
+import { epochSeconds } from "./selector.ts";
+
+const execute = promisify(execFile);
+type EpochStore = Pick<ReturnType<typeof openLedger>, "epoch" | "epochPublications" | "reserveBudget">;
+
+export async function runEpochCycle(state: EpochStore, fleet: string, environment: NodeJS.ProcessEnv,
+  command: (script: string, args: string[]) => Promise<void>, now = new Date(), spendingAllowed = () => true) {
+  const seconds = Math.floor(now.getTime() / 1000);
+  const epoch = Math.floor(seconds / epochSeconds) - 1;
+  if (seconds % epochSeconds < 60) return;
+  if (!state.epoch(epoch)) await command("./run-selector.js", [fleet]);
+  if (!state.epoch(epoch)) return;
+  const topic = environment.CLADE_GENEALOGY_TOPIC;
+  if (topic && state.epochPublications.next(topic)) await command("./hcs.js", ["epoch"]);
+  const amount = environment.CLADE_TREASURY_AUTO_AMOUNT_TINYBAR;
+  const owner = environment.CLADE_TREASURY_ADDRESS;
+  if (amount && owner && spendingAllowed() && state.reserveBudget(`treasury-epoch:${epoch}`, 1n, 1n, now)) {
+    // Reserve first so a timeout or restart cannot cause another swap for this epoch.
+    await command("./treasury.js", [amount, "--send", owner]);
+  }
+}
+
+export function startEpochWorker(fleet: string, selectorPath: string, environment: NodeJS.ProcessEnv, spendingAllowed?: () => boolean) {
+  const state = openLedger(selectorPath, new Set(), new Set());
+  const auditTopic = environment.CLADE_TREASURY_AUDIT_TOPIC;
+  const treasury = auditTopic && environment.CLADE_LEDGER_PATH
+    ? openLedger(environment.CLADE_LEDGER_PATH, new Set(), new Set()) : undefined;
+  let running: Promise<void> | undefined;
+  async function command(script: string, args: string[]) {
+    const path = fileURLToPath(new URL(script, import.meta.url));
+    const result = await execute(process.execPath, [path, ...args], {
+      env: { ...environment, CLADE_SELECTOR_PATH: selectorPath }, timeout: 90_000, maxBuffer: 64 * 1024,
+    });
+    if (result.stdout.trim()) console.log(result.stdout.trim());
+  }
+
+  function tick() {
+    running ??= runEpochCycle(state, fleet, environment, command, new Date(), spendingAllowed).then(async () => {
+      if (!treasury || !auditTopic) return;
+      await treasury.reconcile();
+      if (treasury.pendingTreasurySwaps().length) await command("./treasury.js", ["--reconcile"]);
+      if (treasury.treasuryPublications.next(auditTopic)) await command("./hcs.js", ["treasury"]);
+      if (treasury.marketPublications.next(auditTopic)) await command("./hcs.js", ["market"]);
+    }).catch((error: unknown) => {
+      const cause = error as { stdout?: string; stderr?: string; code?: string };
+      if (cause.stdout?.trim()) console.log(cause.stdout.trim());
+      const detail = typeof cause.stderr === "string" ? cause.stderr.trim().split("\n").at(-1) : cause.code;
+      console.error(`Clade epoch worker: ${detail || "command did not complete"}`);
+    }).finally(() => { running = undefined; });
+  }
+
+  tick();
+  const timer = setInterval(tick, 30_000);
+  return async () => {
+    clearInterval(timer);
+    await running;
+    state.close();
+    treasury?.close();
+  };
+}

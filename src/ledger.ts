@@ -1,12 +1,14 @@
-import type { EpochDecision, FleetBirth, FleetRetirement, LedgerEntry, LedgerSnapshot, Settlement } from "./contracts.ts";
+import type { EpochDecision, FleetBirth, FleetRetirement, LedgerEntry, LedgerSnapshot, Settlement, TreasurySettlement, TreasurySwapFailure } from "./contracts.ts";
 import { createHash } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import type { Forecast } from "./forecast.ts";
 import { isEntityId } from "./token-report.ts";
 
 const timestampPattern = /^\d{1,12}\.\d{9}$/;
 const transactionPattern = /^(\d+\.\d+\.\d+)(?:@(\d{1,12})\.(\d{9})|-(\d{1,12})-(\d{9}))$/;
+const maxHederaValidDurationSeconds = 180;
 
 function record(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -48,6 +50,54 @@ export function parseAccountList(value: string | undefined) {
   const ids = (value ?? "").split(",").map((id) => id.trim()).filter(Boolean);
   if (ids.some((id) => !isEntityId(id) || id === "0.0.0")) throw new Error("Invalid ledger account list");
   return new Set(ids);
+}
+
+export type LedgerEntries = (topic?: string) => Iterable<LedgerEntry>;
+
+export function summarizeLedgers(ledgers: Iterable<Iterable<LedgerEntry>>): LedgerSnapshot {
+  const transfers = new Map<string, LedgerEntry>();
+  for (const entries of ledgers) {
+    for (const row of entries) {
+      const earlier = transfers.get(row.transaction);
+      if (!earlier) {
+        transfers.set(row.transaction, row);
+        continue;
+      }
+      if (earlier.from !== row.from || earlier.to !== row.to || earlier.amountTinybar !== row.amountTinybar ||
+          earlier.classification !== row.classification ||
+          (earlier.kind !== row.kind && row.classification !== "team") ||
+          (earlier.consensusTimestamp && row.consensusTimestamp && earlier.consensusTimestamp !== row.consensusTimestamp)) {
+        throw new Error("Conflicting records for the same fleet settlement");
+      }
+      const preferred = earlier.kind === "cost" ? earlier : row;
+      const hcsSequence = earlier.hcsSequence ?? row.hcsSequence;
+      transfers.set(row.transaction, { ...preferred, consensusTimestamp: earlier.consensusTimestamp ?? row.consensusTimestamp,
+        ...(hcsSequence ? { hcsSequence } : {}),
+      });
+    }
+  }
+
+  const payers = new Set<string>();
+  let externalRevenue = 0n;
+  let externalCost = 0n;
+  let unclassifiedCost = 0n;
+  for (const row of transfers.values()) {
+    if (!row.consensusTimestamp) continue;
+    const amount = BigInt(row.amountTinybar);
+    if (row.kind === "revenue" && row.classification === "independent") {
+      externalRevenue += amount;
+      payers.add(row.from);
+    }
+    if (row.kind === "cost" && row.classification === "independent") externalCost += amount;
+    if (row.kind === "cost" && row.classification === "unclassified") unclassifiedCost += amount;
+  }
+  return {
+    externalPayerCount: payers.size, externalRevenueTinybar: String(externalRevenue), externalCostTinybar: String(externalCost),
+    unclassifiedCostTinybar: String(unclassifiedCost),
+    entries: [...transfers.values()].sort((a, b) =>
+      (b.consensusTimestamp ?? "").localeCompare(a.consensusTimestamp ?? "") || a.transaction.localeCompare(b.transaction)
+    ).slice(0, 100),
+  };
 }
 
 export function openLedger(path: string, team: ReadonlySet<string>, independent: ReadonlySet<string>) {
@@ -128,15 +178,80 @@ export function openLedger(path: string, team: ReadonlySet<string>, independent:
       used INTEGER NOT NULL,
       PRIMARY KEY (bucket, day)
     ) STRICT;
+    CREATE TABLE IF NOT EXISTS market_events (
+      tx TEXT PRIMARY KEY,
+      consensus_timestamp TEXT NOT NULL,
+      evidence TEXT NOT NULL
+    ) STRICT;
+    CREATE TABLE IF NOT EXISTS market_event_payments (
+      market TEXT NOT NULL REFERENCES market_events(tx),
+      settlement TEXT NOT NULL REFERENCES settlements(tx),
+      PRIMARY KEY (market, settlement)
+    ) STRICT;
+    CREATE TABLE IF NOT EXISTS market_publications (
+      topic TEXT NOT NULL,
+      market TEXT NOT NULL REFERENCES market_events(tx),
+      tx TEXT NOT NULL,
+      signed_transaction BLOB NOT NULL,
+      sequence TEXT,
+      PRIMARY KEY (topic, market)
+    ) STRICT;
+    CREATE TABLE IF NOT EXISTS hbar_forecasts (
+      account TEXT NOT NULL,
+      target INTEGER NOT NULL,
+      forecast TEXT NOT NULL,
+      target_usd REAL,
+      brier REAL,
+      PRIMARY KEY (account, target)
+    ) STRICT;
+    CREATE TABLE IF NOT EXISTS treasury_swaps (
+      hash TEXT PRIMARY KEY,
+      owner TEXT NOT NULL,
+      input_tinybar TEXT NOT NULL,
+      minimum_sauce TEXT NOT NULL,
+      fee_cap TEXT NOT NULL,
+      tx TEXT UNIQUE,
+      consensus_timestamp TEXT,
+      evidence TEXT
+    ) STRICT;
+    CREATE TABLE IF NOT EXISTS treasury_swap_failures (
+      hash TEXT PRIMARY KEY REFERENCES treasury_swaps(hash),
+      consensus_timestamp TEXT NOT NULL,
+      result TEXT NOT NULL
+    ) STRICT;
+    CREATE TABLE IF NOT EXISTS treasury_advice (
+      hash TEXT PRIMARY KEY REFERENCES treasury_swaps(hash),
+      epoch INTEGER NOT NULL,
+      decision TEXT NOT NULL
+    ) STRICT;
+    CREATE TABLE IF NOT EXISTS treasury_publications (
+      topic TEXT NOT NULL,
+      swap TEXT NOT NULL REFERENCES treasury_swaps(tx),
+      tx TEXT NOT NULL,
+      signed_transaction BLOB NOT NULL,
+      sequence TEXT,
+      PRIMARY KEY (topic, swap)
+    ) STRICT;
   `);
 
+  const saveForecast = db.prepare("INSERT INTO hbar_forecasts (account, target, forecast) VALUES (?, ?, ?) ON CONFLICT DO NOTHING");
+  const ungradedForecasts = db.prepare("SELECT account, forecast FROM hbar_forecasts WHERE brier IS NULL AND target <= ?");
+  const grade = db.prepare("UPDATE hbar_forecasts SET target_usd = ?, brier = ? WHERE account = ? AND target = ? AND brier IS NULL");
+  const trackRecord = db.prepare("SELECT COUNT(brier) AS count, AVG(brier) AS brier FROM hbar_forecasts WHERE account = ? AND target <= ?");
+
+  const linkMarketPayment = db.prepare("INSERT INTO market_event_payments (market, settlement) VALUES (?, ?)");
+  const saveMarketEvent = db.prepare("INSERT INTO market_events VALUES (?, ?, ?) ON CONFLICT DO NOTHING");
   const getOne = db.prepare("SELECT * FROM settlements WHERE tx = ?");
   const add = db.prepare("INSERT INTO settlements (tx, sender, recipient, tinybar, kind) VALUES (?, ?, ?, ?, ?) ON CONFLICT(tx) DO NOTHING");
   const mark = db.prepare("UPDATE settlements SET consensus_timestamp = ? WHERE tx = ? AND consensus_timestamp IS NULL");
   const attempt = db.prepare("UPDATE settlements SET attempted_at = ? WHERE tx = ?");
   const pending = db.prepare("SELECT * FROM settlements WHERE consensus_timestamp IS NULL ORDER BY attempted_at LIMIT 10");
-  const all = db.prepare("SELECT * FROM settlements ORDER BY consensus_timestamp DESC, tx LIMIT 100");
-  const totals = db.prepare("SELECT sender, recipient, tinybar, kind FROM settlements WHERE consensus_timestamp IS NOT NULL");
+  const verifiedReport = db.prepare(`
+    SELECT s.*, p.sequence AS hcs_sequence
+    FROM settlements s LEFT JOIN publications p ON p.settlement = s.tx AND p.topic = ?
+    WHERE s.consensus_timestamp IS NOT NULL
+  `);
+  const pendingReport = db.prepare("SELECT * FROM settlements WHERE consensus_timestamp IS NULL ORDER BY tx LIMIT 100");
 
   const reserve = db.prepare(`
     INSERT INTO daily_budget (bucket, day, used) VALUES (?, ?, ?)
@@ -147,11 +262,24 @@ export function openLedger(path: string, team: ReadonlySet<string>, independent:
   const windowed = db.prepare(`
     SELECT * FROM settlements WHERE consensus_timestamp >= ? AND consensus_timestamp < ?
   `);
+  const pendingInWindow = db.prepare(`
+    SELECT * FROM settlements WHERE consensus_timestamp IS NULL
+      AND CAST(substr(tx, instr(tx, '-') + 1) AS INTEGER) >= ?
+      AND CAST(substr(tx, instr(tx, '-') + 1) AS INTEGER) < ?
+    ORDER BY attempted_at, tx
+  `);
   const latestEpoch = db.prepare("SELECT decision FROM selector_epochs ORDER BY epoch DESC LIMIT 1");
+  const recentEpochs = db.prepare("SELECT decision FROM selector_epochs ORDER BY epoch DESC LIMIT 30");
   const recordEpoch = db.prepare("INSERT INTO selector_epochs VALUES (?, ?) ON CONFLICT(epoch) DO NOTHING");
 
   const epochById = db.prepare("SELECT decision FROM selector_epochs WHERE epoch = ?");
   const epochPublication = db.prepare("SELECT sequence FROM epoch_publications WHERE epoch = ? AND topic = ? AND sequence IS NOT NULL");
+
+  function publishedEpoch(epoch: number, topic?: string) {
+    if (!topic) return null;
+    const row = epochPublication.get(epoch, topic);
+    return row ? { topic, sequence: row.sequence as string } : null;
+  }
 
   function epochJson(id: number): string | undefined {
     return epochById.get(id)?.decision as string | undefined;
@@ -177,6 +305,7 @@ export function openLedger(path: string, team: ReadonlySet<string>, independent:
     };
   }
 
+  const retiredAccounts = db.prepare("SELECT label, account FROM fleet_retirements");
   const retirements = db.prepare("SELECT * FROM fleet_retirements ORDER BY consensus_timestamp DESC");
   const getRetirement = db.prepare("SELECT * FROM fleet_retirements WHERE account = ?");
   const insertRetirement = db.prepare(`
@@ -206,18 +335,38 @@ export function openLedger(path: string, team: ReadonlySet<string>, independent:
       transaction: row.tx as string, from, to, kind, amountTinybar: row.tinybar as string,
       classification: classify(from, to, kind),
       consensusTimestamp: row.consensus_timestamp as string | null,
+      ...(typeof row.hcs_sequence === "string" ? { hcsSequence: row.hcs_sequence } : {}),
     };
   }
 
+  function* reportEntries(topic?: string) {
+    for (const row of verifiedReport.iterate(topic ?? null)) yield entry(row);
+    for (const row of pendingReport.iterate()) yield entry(row);
+  }
+
+  async function reconcileReceipts(receipts: LedgerEntry[], get: typeof fetch) {
+    for (const receipt of receipts) {
+      attempt.run(Date.now(), receipt.transaction);
+      const url = `https://testnet.mirrornode.hedera.com/api/v1/transactions/${receipt.transaction}`;
+      const response = await get(url, { signal: AbortSignal.timeout(5000) }).catch(() => undefined);
+      if (!response?.ok) continue;
+      const timestamp = verifyTransfer(await response.json().catch(() => null), receipt);
+      if (timestamp) mark.run(timestamp, receipt.transaction);
+    }
+  }
+
   function publicationQueue<Entry>(
-    table: "settlements" | "fleet_births" | "fleet_retirements" | "selector_epochs",
-    outbox: "publications" | "birth_publications" | "retirement_publications" | "epoch_publications",
-    reference: "settlement" | "birth" | "retirement" | "epoch",
+    table: "settlements" | "fleet_births" | "fleet_retirements" | "selector_epochs" | "treasury_swaps" | "market_events",
+    outbox: "publications" | "birth_publications" | "retirement_publications" | "epoch_publications" | "treasury_publications" | "market_publications",
+    reference: "settlement" | "birth" | "retirement" | "epoch" | "swap" | "market",
     read: (row: Record<string, unknown>) => Entry,
   ) {
     const epoch = reference === "epoch";
     const key = epoch ? "epoch" : "tx";
-    const eligible = epoch ? "1" : "consensus_timestamp IS NOT NULL";
+    const eligible = reference === "market" ? `NOT EXISTS (
+      SELECT 1 FROM market_event_payments p JOIN settlements r ON r.tx = p.settlement
+      WHERE p.market = s.tx AND r.consensus_timestamp IS NULL
+    )` : epoch ? "1" : "s.consensus_timestamp IS NOT NULL";
     const order = epoch ? "s.epoch" : "s.consensus_timestamp, s.tx";
     const next = db.prepare(`
       SELECT s.*, p.tx AS publication_tx, p.signed_transaction
@@ -229,8 +378,12 @@ export function openLedger(path: string, team: ReadonlySet<string>, independent:
     `);
     const prepare = db.prepare(`
       INSERT INTO ${outbox} (topic, ${reference}, tx, signed_transaction)
-      SELECT ?, ${key}, ?, ? FROM ${table} WHERE ${key} = ? AND ${eligible}
+      SELECT ?, s.${key}, ?, ? FROM ${table} s WHERE s.${key} = ? AND ${eligible}
       ON CONFLICT(topic, ${reference}) DO NOTHING
+    `);
+    const replace = db.prepare(`
+      UPDATE ${outbox} SET tx = ?, signed_transaction = ?
+      WHERE topic = ? AND ${reference} = ? AND tx = ? AND sequence IS NULL
     `);
     const complete = db.prepare(`
       UPDATE ${outbox} SET sequence = ? WHERE topic = ? AND ${reference} = ? AND tx = ? AND sequence IS NULL
@@ -248,6 +401,9 @@ export function openLedger(path: string, team: ReadonlySet<string>, independent:
       prepare(topic: string, source: string | number, transaction: string, signed: Uint8Array) {
         return prepare.run(topic, normalizeTransactionId(transaction), signed, source).changes === 1;
       },
+      replace(topic: string, source: string | number, previous: string, transaction: string, signed: Uint8Array) {
+        return replace.run(normalizeTransactionId(transaction), signed, topic, source, normalizeTransactionId(previous)).changes === 1;
+      },
       complete(topic: string, source: string | number, transaction: string, sequence: string) {
         if (!/^[1-9]\d*$/.test(sequence)) throw new Error("Invalid HCS sequence");
         return complete.run(sequence, topic, source, normalizeTransactionId(transaction)).changes === 1;
@@ -255,9 +411,125 @@ export function openLedger(path: string, team: ReadonlySet<string>, independent:
     };
   }
 
+  const unresolvedSwap = "tx IS NULL AND NOT EXISTS (SELECT 1 FROM treasury_swap_failures WHERE hash = treasury_swaps.hash)";
+  const pendingSwaps = db.prepare(`SELECT hash, owner FROM treasury_swaps WHERE ${unresolvedSwap} ORDER BY rowid LIMIT 10`);
+  const pendingSwapFor = db.prepare(`SELECT hash FROM treasury_swaps WHERE lower(owner) = ? AND ${unresolvedSwap} LIMIT 1`);
+  const failSwap = db.prepare(`INSERT INTO treasury_swap_failures (hash, consensus_timestamp, result)
+    SELECT hash, ?, ? FROM treasury_swaps WHERE hash = ? AND lower(owner) = ? AND ${unresolvedSwap}`);
+  const noteSwap = db.prepare(`INSERT INTO treasury_swaps (hash, owner, input_tinybar, minimum_sauce, fee_cap)
+    VALUES (?, ?, ?, ?, ?) ON CONFLICT(hash) DO NOTHING`);
+  const noteAdvice = db.prepare("INSERT INTO treasury_advice VALUES (?, ?, ?)");
+  const getAdvice = db.prepare("SELECT epoch, decision FROM treasury_advice WHERE hash = ?");
+  function atomic<Result>(work: () => Result) {
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      const result = work();
+      db.exec("COMMIT");
+      return result;
+    } catch (error) {
+      db.exec("ROLLBACK");
+      throw error;
+    }
+  }
+  const getSwap = db.prepare("SELECT * FROM treasury_swaps WHERE hash = ?");
+  const verifySwap = db.prepare(`UPDATE treasury_swaps SET tx = ?, consensus_timestamp = ?, evidence = ?
+    WHERE hash = ? AND ${unresolvedSwap}`);
+
   return {
+    noteTreasurySwap(hash: string, owner: string, input: bigint, minimum: bigint, feeCap: bigint, advice?: { epoch: number; decision: Record<string, unknown> }) {
+      if (!/^0x[a-f0-9]{64}$/i.test(hash) || !/^0x[a-f0-9]{40}$/i.test(owner) || input <= 0n || minimum <= 0n || feeCap <= 0n) {
+        throw new Error("Invalid submitted treasury swap");
+      }
+      return atomic(() => {
+        if (pendingSwapFor.get(owner.toLowerCase())) return false;
+        const saved = noteSwap.run(hash.toLowerCase(), owner, String(input), String(minimum), String(feeCap)).changes === 1;
+        if (saved && advice) {
+          const event = JSON.stringify({ event: "DECISION", ...advice.decision, epoch: advice.epoch, swap: hash });
+          if (Buffer.byteLength(event) > 950) throw new Error("Market event exceeds one HCS message");
+          noteAdvice.run(hash.toLowerCase(), advice.epoch, event);
+        }
+        return saved;
+      });
+    },
+    hasPendingTreasurySwap(owner: string) {
+      return Boolean(pendingSwapFor.get(owner.toLowerCase()));
+    },
+    recordTreasurySwapFailure(failure: TreasurySwapFailure) {
+      if (!timestampPattern.test(failure.consensusTimestamp) || failure.result === "SUCCESS" ||
+          !/^[A-Z0-9_]{2,60}$/.test(failure.result)) throw new Error("Invalid treasury failure evidence");
+      const hash = failure.hash.toLowerCase();
+      return atomic(() => {
+        if (!failSwap.run(failure.consensusTimestamp, failure.result, hash, failure.owner.toLowerCase()).changes) return false;
+        const advice = getAdvice.get(hash);
+        if (advice) {
+          const attempted = JSON.parse(advice.decision as string);
+          saveMarketEvent.run(`decision:${advice.epoch}`, failure.consensusTimestamp,
+            JSON.stringify({ ...attempted, guard: "swap failed", result: failure.result }));
+        }
+        return true;
+      });
+    },
+    pendingTreasurySwaps() {
+      return pendingSwaps.all().map((row) => ({ hash: row.hash as string, owner: row.owner as string }));
+    },
+    confirmTreasurySwap(settlement: TreasurySettlement) {
+      const hash = settlement.hash.toLowerCase();
+      const row = getSwap.get(hash);
+      if (!row || settlement.inputTinybar !== row.input_tinybar || !timestampPattern.test(settlement.consensusTimestamp) ||
+          !isEntityId(settlement.treasury) || settlement.treasury === "0.0.0" ||
+          !/^[1-9]\d{0,17}$/.test(settlement.receivedSauceAtomic) || !/^\d{1,18}$/.test(settlement.chargedFeeTinybar) ||
+          BigInt(settlement.receivedSauceAtomic) < BigInt(row.minimum_sauce as string) ||
+          BigInt(settlement.chargedFeeTinybar) > BigInt(row.fee_cap as string)) {
+        throw new Error("Verified transfers do not match the submitted treasury plan");
+      }
+      return atomic(() => {
+        const verified = verifySwap.run(normalizeTransactionId(settlement.transaction), settlement.consensusTimestamp,
+          JSON.stringify(settlement), hash).changes === 1;
+        const advice = getAdvice.get(hash);
+        if (verified && advice) saveMarketEvent.run(`decision:${advice.epoch}`, settlement.consensusTimestamp, advice.decision as string);
+        return verified;
+      });
+    },
+    verifiedSettlement(transaction: string) {
+      const row = getOne.get(normalizeTransactionId(transaction));
+      return row?.consensus_timestamp ? entry(row) : undefined;
+    },
     settledInWindow(from: number, until: number) {
       return windowed.all(`${from}.000000000`, `${until}.000000000`).map(entry);
+    },
+    async reconcileEpoch(from: number, until: number, accounts: ReadonlySet<string>, get = fetch) {
+      const relevant = () => pendingInWindow.all(from - maxHederaValidDurationSeconds, until).map(entry).filter((receipt) =>
+        receipt.kind === "cost" ? accounts.has(receipt.from) : receipt.classification === "independent" && accounts.has(receipt.to));
+      await reconcileReceipts(relevant().slice(0, 10), get);
+      return relevant().map(({ transaction }) => transaction);
+    },
+    recordMarketEvent(id: string, observedAt: string, event: { event: "PRICE" | "DECISION" } & Record<string, unknown>,
+      payments: ReadonlyArray<string> = []) {
+      const evidence = JSON.stringify(event);
+      if (Buffer.byteLength(evidence) > 950) throw new Error("Market event exceeds one HCS message");
+      return atomic(() => {
+        if (!saveMarketEvent.run(id, observedAt, evidence).changes) return false;
+        for (const transaction of new Set(payments.map(normalizeTransactionId))) {
+          if (!getOne.get(transaction)) throw new Error("The audit event references an unknown payment");
+          linkMarketPayment.run(id, transaction);
+        }
+        return true;
+      });
+    },
+    recordForecast(account: string, forecast: Forecast) {
+      return saveForecast.run(account, forecast.targetAt, JSON.stringify(forecast)).changes === 1;
+    },
+    ungradedForecasts(through: number) {
+      return ungradedForecasts.all(through).map((row) => ({
+        account: row.account as string, forecast: JSON.parse(row.forecast as string) as Forecast,
+      }));
+    },
+    gradeForecast(account: string, target: number, targetUsd: number, brier: number) {
+      return grade.run(targetUsd, brier, account, target).changes === 1;
+    },
+    forecastRecord(account: string, through: number) {
+      const row = trackRecord.get(account, through)!;
+      return { count: row.count as number, brier: row.brier as number | null };
     },
     latestEpoch() {
       const row = latestEpoch.get();
@@ -268,9 +540,12 @@ export function openLedger(path: string, team: ReadonlySet<string>, independent:
       return decision ? JSON.parse(decision) as EpochDecision : undefined;
     },
     epochJson,
-    epochPublication(epoch: number, topic: string) {
-      const row = epochPublication.get(epoch, topic);
-      return row ? { topic, sequence: row.sequence as string } : null;
+    epochPublication: publishedEpoch,
+    epochs(topic?: string) {
+      return recentEpochs.all().map((row) => {
+        const decision = JSON.parse(row.decision as string) as EpochDecision;
+        return { decision, publication: publishedEpoch(decision.epoch, topic) };
+      });
     },
     birth(id: number) {
       const row = getBirth.get(id);
@@ -286,6 +561,9 @@ export function openLedger(path: string, team: ReadonlySet<string>, independent:
     confirmBirth(epoch: number, tx: string, account: string, timestamp: string) {
       if (!isEntityId(account) || account === "0.0.0" || !timestampPattern.test(timestamp)) throw new Error("Invalid account birth evidence");
       return confirmBirth.run(account, timestamp, epoch, normalizeTransactionId(tx)).changes === 1;
+    },
+    retiredAccounts() {
+      return retiredAccounts.all().map((row) => ({ label: row.label as string, account: row.account as string }));
     },
     retirements() {
       return retirements.all().map(retirement);
@@ -322,38 +600,19 @@ export function openLedger(path: string, team: ReadonlySet<string>, independent:
       }
     },
     async reconcile(get = fetch) {
-      for (const row of pending.all()) {
-        const receipt = entry(row);
-        attempt.run(Date.now(), receipt.transaction);
-        const url = `https://testnet.mirrornode.hedera.com/api/v1/transactions/${receipt.transaction}`;
-        const response = await get(url, { signal: AbortSignal.timeout(5000) }).catch(() => undefined);
-        if (!response?.ok) continue;
-        const timestamp = verifyTransfer(await response.json().catch(() => null), receipt);
-        if (timestamp) mark.run(timestamp, receipt.transaction);
-      }
+      await reconcileReceipts(pending.all().map(entry), get);
     },
-    snapshot(): LedgerSnapshot {
-      let externalRevenue = 0n;
-      let externalCost = 0n;
-      let unclassifiedCost = 0n;
-      for (const row of totals.iterate()) {
-        const kind = row.kind as Settlement["kind"];
-        const classification = classify(row.sender as string, row.recipient as string, kind);
-        const amount = BigInt(row.tinybar as string);
-        if (kind === "revenue" && classification === "independent") externalRevenue += amount;
-        if (kind === "cost" && classification === "independent") externalCost += amount;
-        if (kind === "cost" && classification === "unclassified") unclassifiedCost += amount;
-      }
-      return {
-        externalRevenueTinybar: String(externalRevenue),
-        externalCostTinybar: String(externalCost),
-        unclassifiedCostTinybar: String(unclassifiedCost),
-        entries: all.all().map(entry),
-      };
+    reportEntries,
+    snapshot(topic?: string) {
+      return summarizeLedgers([reportEntries(topic)]);
     },
     settlementPublications: publicationQueue("settlements", "publications", "settlement", entry),
     birthPublications: publicationQueue("fleet_births", "birth_publications", "birth", birth),
     retirementPublications: publicationQueue("fleet_retirements", "retirement_publications", "retirement", retirement),
+    marketPublications: publicationQueue("market_events", "market_publications", "market",
+      (row) => JSON.parse(row.evidence as string) as Record<string, unknown>),
+    treasuryPublications: publicationQueue("treasury_swaps", "treasury_publications", "swap", (row) =>
+      JSON.parse(row.evidence as string) as TreasurySettlement),
     epochPublications: publicationQueue("selector_epochs", "epoch_publications", "epoch", (row) => ({
       epoch: row.epoch as number,
       decisionSha256: createHash("sha256").update(row.decision as string, "utf8").digest("hex"),

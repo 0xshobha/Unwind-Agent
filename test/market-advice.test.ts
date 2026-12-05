@@ -1,0 +1,50 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { decodeFunctionData, parseAbi } from "viem";
+import { packetToBytes } from "viem/ens";
+import { ensPriceCall } from "../src/ens-price.ts";
+import { exceedsCombinedTreasuryBudget, guardAdviceBudget } from "../src/treasury-policy.ts";
+import { adviceVote, chooseAdvisers } from "../src/treasury-advice.ts";
+
+test("ENS pricing changes only the selector price key on a direct Clade subname", () => {
+  const resolver = "0x1111111111111111111111111111111111111111";
+  const call = ensPriceCall("quant.clade.eth", "clade.eth", resolver, "4500000");
+  const abi = parseAbi(["function setText(bytes name, string key, string value)"]);
+  assert.equal(call.to, resolver);
+  assert.deepEqual(decodeFunctionData({ abi, data: call.data }).args, [
+    `0x${Buffer.from(packetToBytes("quant.clade.eth")).toString("hex")}`, "eth.clade.price", "4500000",
+  ]);
+  assert.throws(() => ensPriceCall("clade.eth", "clade.eth", resolver, "4500000"));
+  assert.throws(() => ensPriceCall("quant.clade.eth", "clade.eth", resolver, "0"));
+});
+
+test("the treasurer selects the best two graded active quants and abstains on risk or ambiguous advice", () => {
+  const base = { label: "quant", nextPriceTinybar: "10", reason: "", census: "active", action: "keep",
+    balanceTinybar: "10", revenueTinybar: "10", costTinybar: "0", externalOrders: 1, gradedForecasts: 2 } as const;
+  const accounts = [
+    { ...base, account: "0.0.10", skill: 0.4 },
+    { ...base, account: "0.0.11", skill: 0.5 },
+    { ...base, account: "0.0.12", skill: 0.7 },
+    { ...base, account: "0.0.13", skill: 0.9, action: "pause" as const },
+  ];
+  const endpoints = Object.fromEntries(accounts.map(({ account }) => [account, "https://clade.example/a/quant/decide"]));
+  const advisers = chooseAdvisers({ epoch: 1, accounts, childCandidate: null }, endpoints, "0.0.15");
+  assert.deepEqual(advisers.map(({ account }) => account), ["0.0.12", "0.0.11"]);
+  const window = { baselineAt: 3600, baselineUsd: 0.04425, targetAt: 10800, amountTinybar: "4500000" };
+  const opinions = [
+    { ...window, account: "0.0.12", skill: 0.7, probabilityUp: 0.6, signal: "REVIEW", transaction: "first" },
+    { ...window, account: "0.0.11", skill: 0.5, probabilityUp: 0.4, signal: "REVIEW", transaction: "second" },
+  ] as const;
+  assert.equal(adviceVote([...opinions], 3700)?.buy, true);
+  assert.equal(adviceVote([opinions[0], { ...opinions[1], signal: "WAIT" }], 3700)?.buy, false);
+  assert.equal(adviceVote([opinions[0], opinions[0]], 3700), null);
+  assert.equal(adviceVote([opinions[0], { ...opinions[1], baselineUsd: 0.045 }], 3700), null);
+  assert.equal(adviceVote([...opinions], 7200), null);
+});
+
+test("the treasury reserves room for both advice payments under the swap spending limit", () => {
+  assert.doesNotThrow(() => guardAdviceBudget(1500n, 500n, 40n, 40n, 10n));
+  assert.throws(() => guardAdviceBudget(1500n, 500n, 41n, 40n, 10n), /10% spending limit/);
+  assert.equal(exceedsCombinedTreasuryBudget(1500n, 500n, 40n, 45n, 16n), true);
+  assert.equal(exceedsCombinedTreasuryBudget(1500n, 500n, 40n, 44n, 16n), false);
+});

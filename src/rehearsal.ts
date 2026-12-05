@@ -1,56 +1,112 @@
 import { once } from "node:events";
-import { readFile, realpath, stat } from "node:fs/promises";
+import { readFile, realpath, readdir, stat, writeFile } from "node:fs/promises";
 import { isAbsolute, join, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { PrivateKey } from "@hiero-ledger/sdk";
 import { createCladeService } from "./app.ts";
+import { additionalQuants } from "./fleet-config.ts";
+import { openLedger, parseAccountList, type LedgerEntries } from "./ledger.ts";
+import { startEpochWorker } from "./epoch-worker.ts";
 import { isEntityId } from "./token-report.ts";
 
+async function verifyQuantKey(id: string, key: PrivateKey) {
+  const wallet = key.publicKey.toEvmAddress().replace(/^0x/i, "");
+  const response = await fetch(`https://testnet.mirrornode.hedera.com/api/v1/accounts/0x${wallet}`, { signal: AbortSignal.timeout(5000) });
+  if (!response.ok) throw new Error("Could not verify a Quant payment key on Hedera testnet");
+  const account = await response.json();
+  if (account.account !== id || account.deleted !== false) throw new Error("Configured Quant key does not match the active testnet account");
+}
+
 async function run() {
-  const [input, extra] = process.argv.slice(2);
+  const [argument, extra] = process.argv.slice(2);
+  const hosted = argument === "--hosted";
+  const input = hosted ? process.env.CLADE_DATA_DIR : argument;
   if (!input || !isAbsolute(input) || extra) throw new Error("Usage: pnpm rehearsal <absolute private setup directory>");
   const directory = await realpath(input);
   const fromRepo = relative(fileURLToPath(new URL("../", import.meta.url)), directory);
   if (fromRepo !== ".." && !fromRepo.startsWith(`..${sep}`)) {
     throw new Error("Use a private setup directory outside the repository");
   }
-  const bootstrap = JSON.parse(await readFile(join(directory, "bootstrap-result.json"), "utf8"));
+  const bootstrap = hosted ? {
+    network: "testnet", payer: process.env.CLADE_HCS_OPERATOR,
+    quant: { id: process.env.CLADE_QUANT_ACCOUNT }, forge: { id: process.env.CLADE_FORGE_ACCOUNT },
+  } : JSON.parse(await readFile(join(directory, "bootstrap-result.json"), "utf8"));
   const { payer, quant, forge } = bootstrap;
   const parties: unknown[] = [payer, quant?.id, forge?.id];
   if (bootstrap.network !== "testnet" || new Set(parties).size !== 3 ||
       !parties.every((id) => typeof id === "string" && isEntityId(id) && id !== "0.0.0")) {
-    throw new Error("The bootstrap result must identify the three distinct Hedera testnet accounts");
+    throw new Error("Configure three distinct Hedera testnet accounts for Quant, Forge, and the HCS payer");
   }
-  const keyPath = join(directory, "testnet-quant.key");
-  if ((await stat(keyPath)).mode & 0o077) throw new Error("Use mode 600 for testnet-quant.key");
-  const key = PrivateKey.fromStringECDSA((await readFile(keyPath, "utf8")).trim());
+  let privateKey = process.env.CLADE_QUANT_PRIVATE_KEY;
+  if (!hosted) {
+    const keyPath = join(directory, "testnet-quant.key");
+    if ((await stat(keyPath)).mode & 0o077) throw new Error("Use mode 600 for testnet-quant.key");
+    privateKey = (await readFile(keyPath, "utf8")).trim();
+  }
+  if (!privateKey) throw new Error("Configure the Quant testnet signing key");
+  const key = PrivateKey.fromStringECDSA(privateKey);
   const wallet = key.publicKey.toEvmAddress().replace(/^0x/i, "");
-  if (typeof quant.wallet !== "string" || quant.wallet.toLowerCase() !== `0x${wallet.toLowerCase()}`) {
+  if (!hosted && (typeof quant.wallet !== "string" || quant.wallet.toLowerCase() !== `0x${wallet.toLowerCase()}`)) {
     throw new Error("The Quant key must match the bootstrapped Hedera wallet");
+  }
+  if (hosted) {
+    await verifyQuantKey(quant.id, key);
+    if (!process.env.CLADE_GENEALOGY_TOPIC || !process.env.CLADE_HCS_OPERATOR_KEY || !process.env.CLADE_HCS_MAX_FEE_TINYBAR) {
+      throw new Error("Configure the genealogy topic, HCS signer and HCS fee cap");
+    }
+    const treasury = ["CLADE_TREASURY_AUTO_AMOUNT_TINYBAR", "CLADE_TREASURY_ADDRESS", "CLADE_TREASURY_PRIVATE_KEY",
+      "CLADE_TREASURY_RESERVE_TINYBAR", "CLADE_TREASURY_MAX_FEE_TINYBAR", "CLADE_TREASURY_MIN_SAUCE_ATOMIC"];
+    if (treasury.some((name) => process.env[name]) && !treasury.every((name) => process.env[name])) {
+      throw new Error("Configure every treasury limit and the dedicated testnet signer before enabling automated swaps");
+    }
+    if (process.env.CLADE_TREASURY_AUTO_AMOUNT_TINYBAR && ![
+      "CLADE_TREASURY_ADVISERS", "CLADE_TREASURY_HEDERA_ACCOUNT",
+      "CLADE_TREASURY_ADVICE_MAX_TINYBAR", "CLADE_TREASURY_AUDIT_TOPIC",
+    ].every((name) => process.env[name])) {
+      throw new Error("Automated swaps require a configured adviser roster, budget, treasury account, and audit topic");
+    }
   }
   const endpoint = process.env.CLADE_LLM_ENDPOINT;
   const model = process.env.CLADE_LLM_MODEL;
   if (!endpoint || !model) throw new Error("Set CLADE_LLM_ENDPOINT and CLADE_LLM_MODEL before starting the rehearsal");
   const calls = process.env.CLADE_LLM_DAILY_CALL_LIMIT ?? "3";
   if (!/^[1-9]\d?$/.test(calls)) throw new Error("Set a rehearsal daily call limit between 1 and 99");
-  const quantPort = Number(process.env.CLADE_REHEARSAL_PORT ?? "4021");
+  const quantPort = Number((hosted ? process.env.PORT : process.env.CLADE_REHEARSAL_PORT) ?? "4021");
   if (!Number.isInteger(quantPort) || quantPort < 1024 || quantPort >= 65535) throw new Error("Choose a rehearsal port from 1024 to 65534");
   const forgePort = quantPort + 1;
   const url = (port: number) => `http://127.0.0.1:${port}`;
   const cap = 1_000_000n;
+  const additions = hosted ? additionalQuants(process.env.CLADE_ADDITIONAL_QUANTS, new Set([payer, quant.id, forge.id])) : [];
+  const additionalApps = new Map<string, Awaited<ReturnType<typeof createCladeService>>["app"]>();
+  const selectorPath = join(directory, "selector.sqlite");
+  const selector = hosted ? openLedger(selectorPath, new Set(), new Set()) : undefined;
+  const retired = selector?.retiredAccounts() ?? [];
+  selector?.close();
+  const retiredLabels = new Set(retired.map(({ label }) => label));
+  const retiredAccounts = new Set(retired.map(({ account }) => account));
+  if (additions.some(({ label, account }) => retiredLabels.has(label) || retiredAccounts.has(account))) {
+    throw new Error("Remove retired Quants from the live roster and use fresh labels for their replacements");
+  }
+  const team = parseAccountList([...parties, ...additions.map(({ account }) => account), ...retiredAccounts,
+    ...parseAccountList(process.env.CLADE_TEAM_ACCOUNTS)].join(","));
   const shared = {
-    CLADE_TEAM_ACCOUNTS: [parties.join(","), process.env.CLADE_TEAM_ACCOUNTS].filter(Boolean).join(","),
+    CLADE_TEAM_ACCOUNTS: [...team].join(","),
     CLADE_INDEPENDENT_ACCOUNTS: process.env.CLADE_INDEPENDENT_ACCOUNTS,
-    CLADE_SELECTOR_PATH: join(directory, "selector.sqlite"),
+    CLADE_SELECTOR_PATH: selectorPath,
     CLADE_SELECTOR_ENFORCE: "1",
+    CLADE_PUBLIC_ORIGIN: process.env.CLADE_PUBLIC_ORIGIN ?? (hosted ? process.env.RENDER_EXTERNAL_URL : undefined),
     CLADE_GENEALOGY_TOPIC: process.env.CLADE_GENEALOGY_TOPIC,
+    CLADE_HCS_TOPIC: process.env.CLADE_HCS_TOPIC,
+    CLADE_CONTROL_TOPIC: process.env.CLADE_CONTROL_TOPIC,
+    CLADE_CONTROL_OPERATOR: process.env.CLADE_CONTROL_OPERATOR,
   };
 
   const close: Array<() => Promise<void>> = [];
   const reconcile: Array<() => Promise<void>> = [];
-  async function serve(port: number, options: NodeJS.ProcessEnv) {
-    const service = await createCladeService({ ...shared, ...options });
-    const server = service.app.listen(port, "127.0.0.1");
+  const fleetLedgers: LedgerEntries[] = [];
+  async function serve(port: number, options: NodeJS.ProcessEnv, host = "127.0.0.1", primary = false) {
+    const service = await createCladeService({ ...shared, ...options }, primary ? { additionalQuants: additionalApps, fleetLedgers } : {});
+    const server = service.app.listen(port, host);
     close.push(async () => {
       try {
         if (server.listening) await new Promise<void>((resolve) => server.close(() => resolve()));
@@ -60,19 +116,69 @@ async function run() {
     });
     await once(server, "listening");
     reconcile.push(service.reconcile);
+    return service;
   }
 
+  const quantOptions = {
+    CLADE_FORGE_URL: `${url(forgePort)}/a/forge/assess`, CLADE_FORGE_ACCOUNT: forge.id,
+    CLADE_HBAR_FORECAST: process.env.CLADE_HBAR_FORECAST,
+    CLADE_FORGE_MAX_TINYBAR: String(cap), CLADE_FORGE_DAILY_TINYBAR: String(cap * BigInt(calls)),
+  };
   try {
-    await serve(forgePort, {
+    if (retired.length) {
+      const files = new Set(await readdir(directory));
+      const independent = parseAccountList(process.env.CLADE_INDEPENDENT_ACCOUNTS);
+      for (const label of retiredLabels) {
+        const file = `${label}.sqlite`;
+        if (!/^quant-[a-z0-9][a-z0-9-]{0,23}$/.test(label) || !files.has(file)) continue;
+        const archive = openLedger(join(directory, file), team, independent);
+        fleetLedgers.push(archive.reportEntries);
+        close.push(async () => archive.close());
+      }
+    }
+    const forgeService = await serve(forgePort, {
       CLADE_PAY_TO: forge.id, CLADE_PRICE_TINYBAR: String(cap), CLADE_LEDGER_PATH: join(directory, "forge.sqlite"),
       CLADE_LLM_ENDPOINT: endpoint, CLADE_LLM_MODEL: model, CLADE_LLM_API_KEY: process.env.CLADE_LLM_API_KEY,
       CLADE_LLM_DAILY_CALL_LIMIT: calls,
     });
-    await serve(quantPort, {
+    fleetLedgers.push(forgeService.ledgerEntries);
+    for (const agent of additions) {
+      let agentKey: PrivateKey;
+      try { agentKey = PrivateKey.fromStringECDSA(agent.privateKey); } catch {
+        throw new Error(`Invalid testnet signing key for ${agent.label}`);
+      }
+      await verifyQuantKey(agent.account, agentKey);
+      const service = await createCladeService({
+        ...shared, ...quantOptions,
+        CLADE_QUANT_LABEL: agent.label, CLADE_PAY_TO: agent.account, CLADE_PRICE_TINYBAR: agent.priceTinybar,
+        CLADE_QUANT_PRIVATE_KEY: agentKey.toStringDer(), CLADE_LEDGER_PATH: join(directory, `${agent.label}.sqlite`),
+      });
+      additionalApps.set(agent.label, service.app);
+      fleetLedgers.push(service.ledgerEntries);
+      close.push(async () => service.close());
+      reconcile.push(service.reconcile);
+    }
+    const quantService = await serve(quantPort, {
       CLADE_PAY_TO: quant.id, CLADE_PRICE_TINYBAR: "5000000", CLADE_LEDGER_PATH: join(directory, "quant.sqlite"),
-      CLADE_FORGE_URL: `${url(forgePort)}/a/forge/assess`, CLADE_FORGE_ACCOUNT: forge.id, CLADE_QUANT_PRIVATE_KEY: key.toStringDer(),
-      CLADE_FORGE_MAX_TINYBAR: String(cap), CLADE_FORGE_DAILY_TINYBAR: String(cap * BigInt(calls)),
-    });
+      ...quantOptions,
+      CLADE_QUANT_PRIVATE_KEY: key.toStringDer(), CLADE_FORGE_PUBLIC: "1",
+      CLADE_WALLETCONNECT_PROJECT_ID: process.env.CLADE_WALLETCONNECT_PROJECT_ID,
+    }, hosted ? process.env.HOST ?? "0.0.0.0" : undefined, true);
+    let stopWorker: (() => Promise<void>) | undefined;
+    if (hosted) {
+      const roster = join(directory, "hosted-fleet.json");
+      await writeFile(roster, JSON.stringify([
+        { label: "quant", role: "quant", account: quant.id, price: "5000000", min: "4500000", max: "20000000", ledger: "quant.sqlite", inferenceCapTinybar: String(cap) },
+        { label: "forge", role: "forge", account: forge.id, price: String(cap), min: "900000", max: "4000000", ledger: "forge.sqlite" },
+        ...additions.map(({ label, account, priceTinybar }) => ({
+          label, role: "quant", account, price: priceTinybar, min: "4500000",
+          max: "20000000", ledger: `${label}.sqlite`, inferenceCapTinybar: String(cap),
+        })),
+      ]), { mode: 0o600 });
+      stopWorker = startEpochWorker(roster, shared.CLADE_SELECTOR_PATH, {
+        ...process.env, ...shared, CLADE_LEDGER_PATH: join(directory, "treasury.sqlite"),
+      }, quantService.spendingAllowed);
+    }
     let reconciliation: Promise<void[]> | undefined;
     const refresh = () => {
       reconciliation ??= Promise.all(reconcile.map((callback) => callback())).finally(() => { reconciliation = undefined; });
@@ -87,10 +193,10 @@ async function run() {
       });
     } finally {
       clearInterval(timer);
-      await reconciliation;
+      await Promise.all([reconciliation, stopWorker?.()]);
     }
   } finally {
-    await Promise.all(close.map((callback) => callback()));
+    for (const stop of close.reverse()) await stop();
   }
 }
 

@@ -15,6 +15,7 @@
     "buy": "node --experimental-strip-types src/buy.ts",
     "publish:hcs": "node --experimental-strip-types src/hcs.ts",
     "select": "node --experimental-strip-types src/run-selector.ts",
+    "ens:price": "node --experimental-strip-types src/ens-price.ts",
     "ens:records": "node --experimental-strip-types src/ens-records.ts",
     "ens:retire": "node --experimental-strip-types src/ens-retire.ts",
     "identity:register": "node --experimental-strip-types src/register-identity.ts",
@@ -22,6 +23,7 @@
     "dev:web": "pnpm --filter @clade/web dev",
     "governance:register": "node --experimental-strip-types src/governance.ts",
     "governance:approve": "node --experimental-strip-types src/governance.ts --approve",
+    "governance:verify": "node --experimental-strip-types src/governance.ts --verify",
     "treasury": "node --experimental-strip-types src/treasury.ts",
     "bootstrap": "node --experimental-strip-types src/bootstrap.ts",
     "rehearsal": "node dist/rehearsal.js",
@@ -31,6 +33,7 @@
   "dependencies": {
     "@bloxchain/contracts": "2.0.0",
     "@bloxchain/sdk": "2.0.2",
+    "@hiero-ledger/proto": "2.32.0",
     "@hiero-ledger/sdk": "2.90.1",
     "@x402/core": "2.33.0",
     "@x402/express": "2.33.0",

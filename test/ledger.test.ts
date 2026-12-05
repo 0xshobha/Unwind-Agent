@@ -3,7 +3,8 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { normalizeTransactionId, openLedger, verifyTransfer } from "../src/ledger.ts";
+import { csvCell, ledgerCsv } from "../src/ledger-csv.ts";
+import { normalizeTransactionId, openLedger, summarizeLedgers, verifyTransfer } from "../src/ledger.ts";
 
 const receipt = {
   transaction: "0.0.3-1796458561-908000387",
@@ -43,6 +44,7 @@ test("pending receipts persist, reconcile idempotently and count only identified
     assert.throws(() => init.record({ ...receipt, amountTinybar: "1" }));
     await init.reconcile(async () => new Response(null, { status: 404 }));
     assert.equal(init.snapshot().externalRevenueTinybar, "0");
+    assert.equal(init.snapshot().externalPayerCount, 0);
     init.close();
 
     const reopened = openLedger(path, team, independent);
@@ -53,10 +55,19 @@ test("pending receipts persist, reconcile idempotently and count only identified
     await reopened.reconcile(async () => assert.fail("verified entry must stay verified"));
     assert.equal(reopened.snapshot().externalRevenueTinybar, "5000000");
     assert.deepEqual(reopened.snapshot().entries, [{ ...receipt, classification: "independent", consensusTimestamp: timestamp }]);
+    const repeatedSale = { ...receipt, transaction: "0.0.3-1796458562-908000387" };
+    reopened.record(repeatedSale);
+    reopened.record({ ...receipt, from: "0.0.21", transaction: "0.0.3-1796458563-908000387" });
+    await reopened.reconcile(async (url) => String(url).endsWith(repeatedSale.transaction)
+      ? Response.json({ transactions: [{ ...mirror, transaction_id: repeatedSale.transaction }] })
+      : new Response(null, { status: 404 }));
+    assert.equal(reopened.snapshot().externalRevenueTinybar, "10000000");
+    assert.equal(reopened.snapshot().externalPayerCount, 1);
     reopened.close();
 
     const unclassified = openLedger(path, team, new Set());
     assert.equal(unclassified.snapshot().externalRevenueTinybar, "0");
+    assert.equal(unclassified.snapshot().externalPayerCount, 0);
     assert.equal(unclassified.snapshot().entries[0]?.classification, "unclassified");
     unclassified.close();
   } finally {
@@ -79,6 +90,74 @@ test("HCS outbox only queues verified receipts and keeps the original transactio
     assert.deepEqual(ledger.settlementPublications.next(topic)?.signed, Uint8Array.of(1));
     assert.equal(ledger.settlementPublications.complete(topic, receipt.transaction, hcsTx, "3"), true);
     assert.equal(ledger.settlementPublications.next(topic), undefined);
+    assert.equal(ledger.snapshot(topic).entries[0]?.hcsSequence, "3");
+    assert.equal(ledger.snapshot("0.0.881").entries[0]?.hcsSequence, undefined);
+    assert.equal(ledgerCsv(ledger.snapshot(topic).entries),
+      `transaction,kind,amount_tinybar,classification,consensus_timestamp,hcs_sequence\r\n${receipt.transaction},revenue,5000000,unclassified,${timestamp},3\r\n`);
+  } finally {
+    ledger.close();
+  }
+});
+
+test("epoch verification holds a late indexed independent receipt across the epoch boundary", async () => {
+  const teamAccount = "0.0.12";
+  const ledger = openLedger(":memory:", new Set([teamAccount]), new Set([receipt.from]));
+  const accounts = new Set([receipt.to]);
+  const start = 1796458570;
+  const close = start + 10800;
+  try {
+    ledger.record(receipt);
+    ledger.record({ ...receipt, transaction: "0.0.3-1796458200-908000387" });
+    ledger.record({ ...receipt, transaction: `0.0.3-${close}-908000387` });
+    ledger.record({ ...receipt, transaction: "0.0.3-1796458571-908000387", from: teamAccount });
+    const pending = await ledger.reconcileEpoch(start, close, accounts, async () => new Response(null, { status: 404 }));
+    assert.deepEqual(pending, [receipt.transaction]);
+    assert.equal(ledger.settledInWindow(start, close).length, 0);
+    assert.deepEqual(await ledger.reconcileEpoch(start, close, accounts,
+      async () => Response.json({ transactions: [mirror] })), []);
+    assert.deepEqual(ledger.settledInWindow(start, close).map(({ transaction }) => transaction), [receipt.transaction]);
+  } finally {
+    ledger.close();
+  }
+});
+
+test("CSV doubles quotation marks and quotes commas or line breaks", () => {
+  assert.equal(csvCell('with,"quote"'), '"with,""quote"""');
+  assert.equal(csvCell("first\r\nsecond"), '"first\r\nsecond"');
+  assert.equal(csvCell("0.0.11"), "0.0.11");
+});
+
+test("the fleet ledger counts each buyer and internal transfer once across agent databases", () => {
+  const sale = { ...receipt, classification: "independent" as const, consensusTimestamp: timestamp };
+  const secondSale = { ...sale, transaction: "0.0.3-1796458562-908000387", to: "0.0.12" };
+  const pendingSale = { ...sale, transaction: "0.0.3-1796458563-908000387", from: "0.0.13", consensusTimestamp: null };
+  const spend = { ...sale, transaction: "0.0.3-1796458564-908000387", from: "0.0.11", to: "0.0.12",
+    kind: "cost" as const, classification: "team" as const, consensusTimestamp: null };
+  const forgeReceipt = { ...spend, kind: "revenue" as const, consensusTimestamp: timestamp, hcsSequence: "7" };
+  const result = summarizeLedgers([[sale, spend], [secondSale, pendingSale, forgeReceipt]]);
+  assert.equal(result.externalPayerCount, 1);
+  assert.equal(result.externalRevenueTinybar, "10000000");
+  assert.equal(result.externalCostTinybar, "0");
+  assert.equal(result.entries.length, 4);
+  assert.deepEqual(result.entries.find((row) => row.transaction === spend.transaction),
+    { ...spend, consensusTimestamp: timestamp, hcsSequence: "7" });
+  assert.throws(() => summarizeLedgers([[sale], [{ ...sale, amountTinybar: "1" }]]), /conflicting/i);
+});
+
+test("a treasury abstention keeps its advice receipts on disk and waits for Mirror Node before HCS", async () => {
+  const ledger = openLedger(":memory:", new Set(), new Set());
+  const event = { event: "DECISION" as const, guard: "advice indexing timed out", payments: [receipt.transaction] };
+  const topic = "0.0.880";
+  try {
+    assert.throws(() => ledger.recordMarketEvent("decision:8", timestamp, event, event.payments), /unknown payment/);
+    ledger.record({ ...receipt, kind: "cost" });
+    assert.equal(ledger.recordMarketEvent("decision:8", timestamp, event, event.payments), true);
+    assert.equal(ledger.marketPublications.next(topic), undefined);
+    const publishTx = "0.0.11-1796458581-908000387";
+    assert.equal(ledger.marketPublications.prepare(topic, "decision:8", publishTx, Uint8Array.of(1)), false);
+    await ledger.reconcile(async () => Response.json({ transactions: [mirror] }));
+    assert.deepEqual(ledger.marketPublications.next(topic)?.entry, event);
+    assert.equal(ledger.marketPublications.prepare(topic, "decision:8", publishTx, Uint8Array.of(1)), true);
   } finally {
     ledger.close();
   }

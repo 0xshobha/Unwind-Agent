@@ -3,9 +3,11 @@ import { once } from "node:events";
 import { test } from "node:test";
 import { decodePaymentRequiredHeader, decodePaymentResponseHeader, encodePaymentSignatureHeader } from "@x402/core/http";
 import { PrivateKey, Transaction, TransferTransaction } from "@hiero-ledger/sdk";
+import { proto } from "@hiero-ledger/proto";
 import { createPaidFetch } from "../src/buyer.ts";
 import type { FacilitatorClient } from "@x402/core/server";
 import { createCladeService } from "../src/app.ts";
+import { normalizeWalletTransaction, paymentSignature, testnetHbarQuote, testnetWalletAccount, verifyPreparedPayment } from "../apps/web/app/components/wallet-payment.ts";
 
 test("a successful x402 report records one pending receipt and recognizes revenue only after mirror confirmation", async () => {
   const from = "0.0.10";
@@ -42,6 +44,7 @@ test("a successful x402 report records one pending receipt and recognizes revenu
   const tokenId = "0.0.1234";
   const service = await createCladeService({
     CLADE_PAY_TO: to, CLADE_LEDGER_PATH: ":memory:", CLADE_INDEPENDENT_ACCOUNTS: from,
+    CLADE_WALLETCONNECT_PROJECT_ID: "a".repeat(32),
   }, {
     facilitator,
     mirrorFetch: async (url) => {
@@ -91,8 +94,39 @@ test("a successful x402 report records one pending receipt and recognizes revenu
     const buy = createPaidFetch(from, buyerKey.toStringDer(), to, String(amount));
     await assert.rejects(buy(new URL(`${base}/a/quant/tokens/0.0.1235`)), /HTTP 404/);
     assert.equal(settled, 0);
-    const { response: report, amountTinybar } = await buy(new URL(endpoint));
-    assert.equal(amountTinybar, String(amount));
+    const challenge = await quote(endpoint);
+    assert.equal(testnetHbarQuote(challenge, "0.0.99"), undefined);
+    const offer = testnetHbarQuote(challenge, to);
+    assert.ok(offer);
+    const prepare = (feePayer: string) => fetch(`${base}/api/wallet/prepare`, {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ buyer: from, recipient: to, feePayer, tokenId, amount: offer.amount }),
+    });
+    assert.equal((await prepare("0.0.98")).status, 409);
+    const prepared = await prepare(payer);
+    assert.equal(prepared.status, 200);
+    const { body } = await prepared.json();
+    const expectedTransaction = await verifyPreparedPayment(body, from, offer);
+    assert.equal(testnetWalletAccount(`hedera:testnet:${from}-abcde`), from);
+    assert.equal(testnetWalletAccount(`hedera:mainnet:${from}`), undefined);
+    assert.equal(testnetWalletAccount("hedera:testnet:0.0.0"), undefined);
+    await assert.rejects(verifyPreparedPayment(body, from, { ...offer, amount: "1" }), /does not match/);
+    await assert.rejects(verifyPreparedPayment(body, from, { ...offer, payTo: "0.0.99" }), /does not match/);
+    await assert.rejects(verifyPreparedPayment(body, from, { ...offer, extra: { ...offer.extra, feePayer: "0.0.99" } }), /does not match/);
+    const withWrongTerms = proto.TransactionBody.decode(Buffer.from(body, "base64"));
+    const [debit] = withWrongTerms.cryptoTransfer!.transfers!.accountAmounts!;
+    debit!.isApproval = true;
+    const altered = Buffer.from(proto.TransactionBody.encode(withWrongTerms).finish()).toString("base64");
+    await assert.rejects(verifyPreparedPayment(altered, from, offer), /does not match/);
+    const unsigned = Transaction.fromBytes(proto.TransactionList.encode({ transactionList: [{
+      signedTransactionBytes: proto.SignedTransaction.encode({ bodyBytes: Buffer.from(body, "base64") }).finish(),
+    }] }).finish());
+    assert.equal(normalizeWalletTransaction(unsigned.transactionId!.toString()), expectedTransaction);
+    const signed = await unsigned.sign(buyerKey);
+    const [signedNode] = proto.TransactionList.decode(signed.toBytes()).transactionList;
+    const sigMap = proto.SignedTransaction.decode(signedNode!.signedTransactionBytes!).sigMap;
+    const signature = await paymentSignature(challenge, offer, body, Buffer.from(proto.SignatureMap.encode(sigMap!).finish()).toString("base64"));
+    const report = await fetch(endpoint, { headers: { Accept: "application/json", "Payment-Signature": signature } });
     assert.equal(report.status, 200);
     assert.equal(decodePaymentResponseHeader(report.headers.get("payment-response")!).transaction, transaction);
     assert.equal((await report.json()).tokenId, tokenId);
@@ -108,8 +142,35 @@ test("a successful x402 report records one pending receipt and recognizes revenu
     assert.equal(verified.externalRevenueTinybar, String(amount));
     assert.equal(verified.entries.length, 1);
     assert.equal(verified.entries[0]?.transaction, transaction);
+    assert.equal(verified.externalPayerCount, 1);
+    const csv = await fetch(`${base}/api/ledger.csv`);
+    assert.equal(csv.status, 200);
+    assert.match(csv.headers.get("content-disposition")!, /attachment; filename="?clade-ledger\.csv"?$/);
+    assert.equal((await csv.text()).split("\r\n")[1],
+      `${transaction},revenue,${amount},independent,${verified.entries[0].consensusTimestamp},`);
   } finally {
     await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
     service.close();
+  }
+
+  const reports = await createCladeService({ CLADE_REPORT_ONLY: "1", CLADE_PAY_TO: to, CLADE_LEDGER_PATH: ":memory:" }, { facilitator });
+  const reportServer = reports.app.listen(0, "127.0.0.1");
+  await once(reportServer, "listening");
+  try {
+    const address = reportServer.address();
+    assert.ok(address && typeof address === "object");
+    const base = `http://127.0.0.1:${address.port}`;
+    for (const path of ["/", "/dashboard/", "/api/ledger", "/api/fleet", "/health"]) {
+      assert.equal((await fetch(`${base}${path}`)).status, 404);
+    }
+    for (const path of ["/a/forge/assess", "/a/quant/decide", `/a/quant/tokens/${tokenId}`]) {
+      assert.equal((await fetch(`${base}${path}`, { method: "POST" })).status, 404);
+    }
+    const quote = await fetch(`${base}/a/quant/tokens/${tokenId}`, { headers: { Accept: "application/json" } });
+    assert.equal(quote.status, 402);
+    assert.equal(decodePaymentRequiredHeader(quote.headers.get("payment-required")!).accepts[0]?.payTo, to);
+  } finally {
+    await new Promise<void>((resolve, reject) => reportServer.close((error) => error ? reject(error) : resolve()));
+    reports.close();
   }
 });

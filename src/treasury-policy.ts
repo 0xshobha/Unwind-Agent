@@ -38,3 +38,14 @@ export function guardTreasurySwap({
   const marketFloor = (quote * (10_000n - slippageBps) + 9_999n) / 10_000n;
   return { amountOutMin: marketFloor > minimumFloor ? marketFloor : minimumFloor };
 }
+
+export function guardAdviceBudget(balance: bigint, reserve: bigint, swapAmount: bigint, estimatedFee: bigint, perAdviser: bigint) {
+  if (perAdviser <= 0n || exceedsCombinedTreasuryBudget(balance, reserve, swapAmount, estimatedFee, 2n * perAdviser)) {
+    throw new Error("The swap fee and both advice caps would exceed the 10% spending limit");
+  }
+}
+
+
+export function exceedsCombinedTreasuryBudget(balance: bigint, reserve: bigint, swapAmount: bigint, fee: bigint, advice: bigint) {
+  return fee + advice > treasuryFeeBudget(swapAmount, balance, reserve);
+}

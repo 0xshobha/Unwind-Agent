@@ -3,7 +3,17 @@ import type { PaymentRequirements } from "@x402/core/types";
 import { decodePaymentResponseHeader, wrapFetchWithPayment } from "@x402/fetch";
 import { createClientHederaSigner, PrivateKey } from "@x402/hedera";
 import { ExactHederaScheme } from "@x402/hedera/exact/client";
-import { isEntityId } from "./token-report.ts";
+import { factsFromReport } from "./inference.ts";
+import { getTokenReport, isEntityId } from "./token-report.ts";
+
+export class PaidRequestError extends Error {
+  readonly status: number;
+
+  constructor(status: number) {
+    super(`Paid request did not return a Hedera testnet settlement (HTTP ${status})`);
+    this.status = status;
+  }
+}
 
 export function createHbarPaymentPolicy(recipient: string, maxTinybar: string) {
   if (!isEntityId(recipient) || recipient === "0.0.0") throw new Error("Expected a nonzero Hedera recipient");
@@ -18,6 +28,14 @@ export function createHbarPaymentPolicy(recipient: string, maxTinybar: string) {
         (quote.extra?.assetTransferMethod === undefined || quote.extra.assetTransferMethod === "cryptoTransfer")
       )
     : [];
+}
+
+export async function paidRequestForToken(endpoint: URL, tokenId: string | undefined, mirror = fetch): Promise<RequestInit | undefined> {
+  const forge = endpoint.pathname === "/a/forge/assess";
+  if (!tokenId && !forge) return;
+  if (!tokenId || !isEntityId(tokenId)) throw new Error("Provide a Hedera token ID for the paid request");
+  const body = forge ? factsFromReport(await getTokenReport(tokenId, mirror)) : { tokenId };
+  return { method: "POST", headers: { "Content-Type": "application/json", Accept: "application/json" }, body: JSON.stringify(body) };
 }
 
 export function createPaidFetch(account: string, privateKey: string, recipient: string, maxTinybar: string, transport = fetch) {
@@ -51,7 +69,7 @@ export function createPaidFetch(account: string, privateKey: string, recipient: 
     const header = response.headers.get("payment-response");
     const settlement = header ? decodePaymentResponseHeader(header) : undefined;
     if (!response.ok || !settlement?.success || !settlement.transaction || settlement.network !== network || !amountTinybar) {
-      throw new Error(`Paid request did not return a Hedera testnet settlement (HTTP ${response.status})`);
+      throw new PaidRequestError(response.status);
     }
 
     return { response, settlement, amountTinybar };
