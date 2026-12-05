@@ -13,34 +13,43 @@ export function walletRelay(encoded: unknown, recipient: string, amount: string,
   if (typeof encoded !== "string" || encoded.length > 12000 || typeof feePayer !== "string" || !/^[1-9]\d{0,17}$/.test(amount)) return;
   try {
     const { transactionList } = proto.TransactionList.decode(Buffer.from(encoded, "base64"));
-    const signedBytes = transactionList[0]?.signedTransactionBytes;
-    if (transactionList.length !== 1 || !signedBytes?.length) return;
-    const signed = proto.SignedTransaction.decode(signedBytes);
-    if (!signed.sigMap?.sigPair?.length || !signed.bodyBytes.length) return;
-    const body = proto.TransactionBody.decode(signed.bodyBytes);
-    const id = body.transactionID;
-    const start = id?.transactionValidStart;
-    const validStart = Number(start?.seconds);
-    const nanos = start?.nanos ?? 0;
-    const duration = Number(body.transactionValidDuration?.seconds);
-    const transfers = body.cryptoTransfer?.transfers?.accountAmounts;
-    if (!id || id.scheduled || id.nonce || numericAccount(id.accountID) !== feePayer ||
-        !Number.isSafeInteger(validStart) || validStart < 1 || !Number.isInteger(nanos) || nanos < 0 || nanos >= 1_000_000_000 ||
-        !Number.isInteger(duration) || duration < 1 || duration > 180 ||
-        body.data !== "cryptoTransfer" || body.memo || body.maxCustomFees.length || body.cryptoTransfer?.tokenTransfers?.length ||
-        !transfers || transfers.length !== 2 || transfers.some((entry) => entry.isApproval)) return;
-    const outgoing = transfers.find((entry) => entry.amount?.toString() === `-${amount}`);
-    const incoming = transfers.find((entry) => entry.amount?.toString() === amount);
-    const buyer = numericAccount(outgoing?.accountID);
-    if (!buyer || numericAccount(incoming?.accountID) !== recipient || new Set([buyer, recipient, feePayer]).size !== 3) return;
-    return {
-      transaction: `${feePayer}-${validStart}-${String(nanos).padStart(9, "0")}`,
-      from: buyer, to: recipient, amountTinybar: amount, kind: "revenue", validStart, validThrough: validStart + duration,
-    };
+    if (!transactionList.length || transactionList.length > 32) return;
+    let expected: WalletRelay | undefined;
+    for (const entry of transactionList) {
+      if (!entry.signedTransactionBytes?.length) return;
+      const signed = proto.SignedTransaction.decode(entry.signedTransactionBytes);
+      if (!signed.sigMap?.sigPair?.length || !signed.bodyBytes.length) return;
+      const relay = readRelayBody(proto.TransactionBody.decode(signed.bodyBytes), recipient, amount, feePayer);
+      if (!relay || (expected && JSON.stringify(expected) !== JSON.stringify(relay))) return;
+      expected = relay;
+    }
+    return expected;
   } catch {
     // Other supported x402 encodings keep using the normal facilitator receipt path.
     return;
   }
+}
+
+function readRelayBody(body: proto.TransactionBody, recipient: string, amount: string, feePayer: string): WalletRelay | undefined {
+  const id = body.transactionID;
+  const start = id?.transactionValidStart;
+  const validStart = Number(start?.seconds);
+  const nanos = start?.nanos ?? 0;
+  const duration = Number(body.transactionValidDuration?.seconds);
+  const transfers = body.cryptoTransfer?.transfers?.accountAmounts;
+  if (!id || id.scheduled || id.nonce || numericAccount(id.accountID) !== feePayer ||
+      !Number.isSafeInteger(validStart) || validStart < 1 || !Number.isInteger(nanos) || nanos < 0 || nanos >= 1_000_000_000 ||
+      !Number.isInteger(duration) || duration < 1 || duration > 180 ||
+      body.data !== "cryptoTransfer" || body.memo || body.maxCustomFees.length || body.cryptoTransfer?.tokenTransfers?.length ||
+      !transfers || transfers.length !== 2 || transfers.some((entry) => entry.isApproval)) return;
+  const outgoing = transfers.find((entry) => entry.amount?.toString() === `-${amount}`);
+  const incoming = transfers.find((entry) => entry.amount?.toString() === amount);
+  const buyer = numericAccount(outgoing?.accountID);
+  if (!buyer || numericAccount(incoming?.accountID) !== recipient || new Set([buyer, recipient, feePayer]).size !== 3) return;
+  return {
+    transaction: `${feePayer}-${validStart}-${String(nanos).padStart(9, "0")}`,
+    from: buyer, to: recipient, amountTinybar: amount, kind: "revenue", validStart, validThrough: validStart + duration,
+  };
 }
 
 export function unsignedWalletPayment(input: { buyer: string; recipient: string; feePayer: string; amount: string }) {

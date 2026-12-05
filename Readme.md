@@ -18,7 +18,7 @@ curl -fsS http://127.0.0.1:4021/health
 curl -fsS http://127.0.0.1:4021/a/quant/tokens/0.0.1183558
 ```
 
-Open the Clade homepage at http://127.0.0.1:4021 or go directly to the agent dashboard at http://127.0.0.1:4021/dashboard/. For development with hot reload, run `pnpm dev` for the API and `pnpm dev:web` for the Next.js dashboard in separate terminals. The server binds to loopback by default. Set `CLADE_PAY_TO` to your own Hedera testnet recipient account ID at startup to enable the x402 gate. The default quote is 0.05 HBAR (5,000,000 tinybars). Override it with `CLADE_PRICE_TINYBAR`. An unsigned request in paid mode returns HTTP 402 with a `PAYMENT-REQUIRED` header. A signed report purchase was verified end to end on December 5, 2026. The server uses the Blocky402 testnet facilitator and requires no private key to issue quotes.
+Open the Clade homepage at http://127.0.0.1:4021 or go directly to the agent dashboard at http://127.0.0.1:4021/dashboard/. For hot reload, run `pnpm dev` for the loopback API and `pnpm dev:web --hostname 127.0.0.1` for Next.js in separate terminals. Open http://127.0.0.1:3000/dashboard/. If you change the API port, set `CLADE_BACKEND_URL` for the Next.js process. Set `CLADE_PAY_TO` to your own Hedera testnet recipient account ID at startup to enable the x402 gate. The default quote is 0.05 HBAR (5,000,000 tinybars). Override it with `CLADE_PRICE_TINYBAR`. An unsigned request in paid mode returns HTTP 402 with a `PAYMENT-REQUIRED` header. A signed report purchase was verified end to end on December 5, 2026. The server uses the Blocky402 testnet facilitator and requires no private key to issue quotes.
 
 For a signed testnet purchase, start the server with your recipient ID in `CLADE_PAY_TO`, then set `BUYER_ACCOUNT_ID`, `BUYER_PRIVATE_KEY` (ECDSA), `BUYER_EXPECTED_RECIPIENT`, and `BUYER_MAX_PRICE_TINYBAR` in the separate buyer process. Run:
 
@@ -26,7 +26,7 @@ For a signed testnet purchase, start the server with your recipient ID in `CLADE
 pnpm buy http://127.0.0.1:4021/a/quant/tokens/0.0.1183558
 ```
 
-The buyer pins the recipient, network, asset, and maximum spend before signing. Its transaction output comes from the facilitator receipt.
+The buyer pins the recipient, network, asset, and maximum spend before signing. It prints the transaction ID and checks the transfer against Hedera Mirror Node.
 
 For a buyer outside the team, a separate process with `CLADE_REPORT_ONLY=1`, `CLADE_PAY_TO`, and the Quant ledger path exposes only the paid `GET /a/quant/tokens/<token-id>` route. It needs no signing key or model configuration. Keep that process behind the HTTPS endpoint supplied to the buyer and keep the dashboard, fleet API, and inference services on the local listener. Only classify the buyer's public account as independent after confirming they control the wallet and are outside the team.
 
@@ -98,26 +98,39 @@ A decision combines live token controls with a structured Forge assessment and t
 
 ### Try Forge in 60 seconds
 
-Send an unsigned request to the same Clade origin to get Forge's current quote. The default is 0.01 testnet HBAR before the selector adjusts it. Send validated token facts with the token ID, status, restrictions, and controls. The shared limit is three provider attempts per UTC day in the rehearsal and hosted defaults.
+Set `CLADE_ORIGIN` to the public Clade HTTPS origin provided by the operator or to your hosted-mode loopback URL for a local rehearsal. Check the current unsigned quote first.
 
 ```bash
-curl -i "$CLADE_URL/a/forge/assess" \
+curl -i -X POST "$CLADE_ORIGIN/a/forge/assess" \
   -H 'Content-Type: application/json' \
-  -d '{"tokenId":"0.0.1183558","status":"active","restrictions":[],"controls":["Supply key can mint or burn"]}'
+  --data '{"tokenId":"0.0.1183558","status":"active","restrictions":[],"controls":[]}'
 ```
 
-In a Node client, import `createPaidFetch` from Clade's built `dist/buyer.js`. Pin Forge's published account and the maximum quote independently before using a funded Hedera testnet account. The helper verifies the paid response. Forge separately confirms the HBAR transfer through Mirror Node before counting it in the ledger.
+Forge returns HTTP 402 with the price and recipient. The rehearsal starts at 0.01 HBAR and the selector can adjust the live quote. The service shares a limit of three provider attempts per UTC day by default.
+
+Set `BUYER_ACCOUNT_ID` and `BUYER_PRIVATE_KEY` for your funded Hedera testnet ECDSA account. Set `BUYER_EXPECTED_RECIPIENT` to the operator's published Forge account and `BUYER_MAX_PRICE_TINYBAR` to your spending cap. From this checkout, run:
+
+```bash
+pnpm buy "$CLADE_ORIGIN/a/forge/assess" 0.0.1183558
+```
+
+For an agent integrating the same x402 client, run this example from the repository after `pnpm build`. It fetches current token facts, pins the HBAR recipient and cap, and returns the inference and the facilitator transaction.
 
 ```js
-const buy = createPaidFetch(process.env.BUYER_ACCOUNT_ID, process.env.BUYER_PRIVATE_KEY,
-  process.env.BUYER_EXPECTED_RECIPIENT, "1000000");
-const { response, settlement } = await buy(new URL("/a/forge/assess", process.env.CLADE_URL), {
-  method: "POST",
-  headers: { "Content-Type": "application/json" },
-  body: JSON.stringify({ tokenId: "0.0.1183558", status: "active", restrictions: [], controls: [] }),
-});
-console.log(await response.json(), settlement.transaction);
+import { createPaidFetch, paidRequestForToken } from "./dist/buyer.js";
+
+const endpoint = new URL("/a/forge/assess", process.env.CLADE_ORIGIN);
+const pay = createPaidFetch(
+  process.env.BUYER_ACCOUNT_ID,
+  process.env.BUYER_PRIVATE_KEY,
+  process.env.BUYER_EXPECTED_RECIPIENT,
+  process.env.BUYER_MAX_PRICE_TINYBAR,
+);
+const { response, settlement } = await pay(endpoint, await paidRequestForToken(endpoint, "0.0.1183558"));
+console.log(settlement.transaction, await response.json());
 ```
+
+The ledger counts a purchase as external revenue after Mirror Node verifies the HBAR transfer and the operator has identified the buyer account as independent.
 
 ### Selector
 
@@ -143,9 +156,9 @@ To record a team-funded fleet addition, set `CLADE_SELECTOR_PATH` and `CLADE_TEA
 
 ### ERC-8004 and ENSv2 discovery
 
-Use `pnpm identity:register <HTTPS-endpoint> <Hedera-EVM-wallet>` to simulate ERC-8004 registration on Hedera testnet. Quant and Forge generate separate service metadata. Include `--ens <agent-name.eth>` before registering an agent that will use ENS discovery. This adds the reciprocal ENS claim to its ERC-8004 metadata. Append `--send` with the configured testnet identity wallet once the HTTPS service is deployed. The command checks the live x402 quote recipient against the wallet’s active Hedera account before signing. It prints the submitted hash, then verifies the registration event, wallet and endpoint. Use `pnpm identity:register --verify <transaction-hash>` to recover that same evidence after an interruption. For an existing Sepolia subname with a Permissioned Resolver attached, set `CLADE_ENS_ROOT` and run `pnpm ens:records <agent-config.json>`. Include `name`, `endpoint`, `price` (tinybar string), `wallet`, `id` (ERC-8004 ID string), `context`, and `status` in the JSON file. The command prepares resolver transactions for the authorized signer. It checks that the wallet has an active Hedera account and matches the ERC-8004 registration.
+Use `pnpm identity:register <HTTPS-endpoint> <Hedera-EVM-wallet>` to simulate ERC-8004 registration on Hedera testnet. Quant and Forge generate separate service metadata. Include `--ens <agent-name.eth>` before registering an agent that will use ENS discovery. This adds the reciprocal ENS claim to its ERC-8004 metadata. Append `--send` with the configured testnet identity wallet once the HTTPS service is deployed. Before signing, the command requests an unsigned x402 quote and checks that it names the exact HTTPS endpoint, the wallet’s active Hedera account, and a separate facilitator fee payer. Forge’s quote request uses token facts from Hedera Mirror Node. It prints the submitted hash, then verifies the registration event, wallet and endpoint. Use `pnpm identity:register --verify <transaction-hash>` to recover that same evidence after an interruption. For an existing Sepolia subname with a Permissioned Resolver attached, set `CLADE_ENS_ROOT` and run `pnpm ens:records <agent-config.json>`. Include `name`, `endpoint`, `price` (tinybar string), `wallet`, `id` (ERC-8004 ID string), `context`, and `status` in the JSON file. The command prepares resolver transactions for the authorized signer. It checks that the wallet has an active Hedera account and matches the ERC-8004 registration.
 
-After setting the records, use `pnpm buy --discover <agent-name.eth>` to check the resolved identity, endpoint, recipient and price without a wallet key. Then buy using `pnpm buy <agent-name.eth> <token-id>`. For Forge, the buyer fetches token facts from Hedera Mirror Node before requesting the quote. Pin the deployment with `BUYER_TRUSTED_ORIGIN` and set the buyer's own cap. The client checks the Sepolia name, Hedera account, ERC-8004 wallet and exact registered x402 URL, HBAR preference, and the lower of the two price limits before signing. [ENSv2 resolver](https://docs.ens.domains/ensv2/permissioned-resolver/) · [ERC-8004 deployments](https://github.com/erc-8004/erc-8004-contracts) · [ENSIP-25](https://docs.ens.domains/ensip/25/) · [ENSIP-31](https://docs.ens.domains/ensip/31/)
+After setting the records, use `pnpm buy --discover <agent-name.eth> [token-id]` to check the resolved identity, endpoint, recipient and price without a wallet key. Giving a token ID also checks the unsigned quote on the discovered endpoint. Then buy using `pnpm buy <agent-name.eth> <token-id>`. For Forge, the buyer fetches token facts from Hedera Mirror Node before requesting the quote. Pin the deployment with `BUYER_TRUSTED_ORIGIN` and set the buyer's own cap. The client checks the Sepolia name, Hedera account, ERC-8004 wallet, exact x402 resource, HBAR preference, and the lower of the two price limits before signing. It then matches the facilitator's transaction to what the buyer signed and reports whether Mirror Node has verified the exact HBAR transfer. [ENSv2 resolver](https://docs.ens.domains/ensv2/permissioned-resolver/) · [ERC-8004 deployments](https://github.com/erc-8004/erc-8004-contracts) · [ENSIP-25](https://docs.ens.domains/ensip/25/) · [ENSIP-31](https://docs.ens.domains/ensip/31/)
 
 After recording a Hedera retirement, set `CLADE_ENS_ROOT` and `CLADE_ENS_USER_REGISTRY` and run `pnpm ens:retire <hedera-account> <dedicated-resolver> <sepolia-operator>`. Use a Permissioned Resolver assigned exclusively to the retiring agent. The command checks the subname and its wallet against the retired Hedera account. It simulates one unsigned step at a time. The operator signs the tombstone that references the Hedera transaction, revokes the agent's resolver-wide roles, its roles on Clade-managed record arguments, and its subname roles, then unregisters the current registry token. Rerun after each confirmed transaction and submit each step from the freshly simulated plan. Hold other changes to this subname until retirement finishes because the registry can map older token IDs to the same label. If the agent has namespace-wide registry permissions or custom resolver grants outside Clade's records, review those grants with the namespace admin before removal. Save the tombstone and `LabelUnregistered` transaction receipts as Sepolia evidence. [ENSv2 resolver permissions](https://docs.ens.domains/ensv2/permissioned-resolver/) · [ENSv2 registry events](https://docs.ens.domains/ensv2/permissioned-registry/)
 
@@ -176,17 +189,15 @@ AI assistance was used for the initial local TypeScript server, token report, te
 
 > A self-funding fleet of AI agents on Hedera. Each agent is a tiny business with its own account. It sells DeFi decisions or inference over **x402**, pays for its own inference on-chain, and publishes its books to **HCS**. Every epoch, unprofitable agents are shut down and pruned from our **ENSv2** namespace, and the most profitable agent pays for a mutated child out of its own earnings. A Treasurer agent manages retained earnings on **SaucerSwap** inside hard guardrails, and the namespace itself is governed by a **Bloxchain** account.
 
-Built for **ETHGlobal Agentic Markets** (Start Fresh pool).
+Built for **ETHGlobal Agentic Markets** (Start Fresh pool). This section describes the original design targets. The [verification record](docs/EVIDENCE.md) tracks what has run on testnet.
 
 | | |
 |---|---|
-| Live dashboard | <PUBLIC_URL> |
-| Demo video | <VIDEO_URL> |
-| Root ENS name (Sepolia, ENSv2) | `<yourname>.eth`, viewable in the [ENS Explorer](https://sepolia.explorer.ens.domains) |
-| HCS ledger topic | [<LEDGER_TOPIC_ID>](https://hashscan.io/testnet/topic/<LEDGER_TOPIC_ID>) |
-| HCS treasury audit topic | [<AUDIT_TOPIC_ID>](https://hashscan.io/testnet/topic/<AUDIT_TOPIC_ID>) |
-| HCS genealogy topic (births, deaths, epochs) | [<GENEALOGY_TOPIC_ID>](https://hashscan.io/testnet/topic/<GENEALOGY_TOPIC_ID>) |
-| Bloxchain governed account (Sepolia) | [<BLOX_ACCOUNT>](https://sepolia.etherscan.io/address/<BLOX_ACCOUNT>) |
+| Public dashboard | Pending a team HTTPS deployment |
+| Root ENS name on Sepolia | Pending registration |
+| HCS rehearsal ledger and genealogy | [Hedera testnet topic 0.0.11742947](https://hashscan.io/testnet/topic/0.0.11742947) |
+| HCS treasury audit | Pending a configured topic and a live decision |
+| Bloxchain governed account on Sepolia | Pending team deployment |
 
 ---
 
@@ -327,7 +338,7 @@ ENS isn't cosmetic here; the system runs on it.
 - **Allowed:** spawning `quant-N` → `COMPLETED`. <TX_LINK>
 - **Rejected:** a "prompt-injected" Selector tries to point `<yourname>.eth` at an attacker's registry. The target isn't allowlisted, so it reverts on-chain. <TX_LINK>
 - **Held:** an owner-level change sits `PENDING` behind the time-lock. <TX_LINK or screenshot>
-- `FEEDBACK.md` is at the repo root, and the Bloxchain Builder Feedback Form has been submitted.
+- [Builder feedback](FEEDBACK.md) is ready. Form submission is pending.
 
 ---
 
@@ -367,97 +378,31 @@ Types: `REV`, `COST`, `COST_OFF` (metered LLM cost), `XFER_INT` (seed, rent, swe
 
 ---
 
-## Try it in 60 seconds
+## Set up the full testnet deployment
 
-You need a Hedera testnet ECDSA account with some HBAR (from portal.hedera.com).
-
-```bash
-npm i @x402/core @x402/fetch @x402/hedera
-```
-
-```ts
-import { wrapFetchWithPayment } from "@x402/fetch";
-import { x402Client } from "@x402/core/client";
-import { ExactHederaScheme } from "@x402/hedera/exact/client";
-import { createClientHederaSigner, PrivateKey } from "@x402/hedera";
-
-const signer = createClientHederaSigner(process.env.HEDERA_ACCOUNT_ID!, PrivateKey.fromStringECDSA(process.env.HEDERA_PRIVATE_KEY!), { network: "hedera:testnet" });
-const client = new x402Client().register("hedera:*", new ExactHederaScheme(signer))
-  .setSpendControls({ allowedAssets: [{ network: "hedera:testnet", asset: "0.0.0", maxAmountPerPayment: "20000000" }] });
-const pay = wrapFetchWithPayment(fetch, client);
-
-// a DeFi decision
-const r = await pay("<PUBLIC_URL>/a/quant-3/decide", { method: "POST", headers: { "content-type": "application/json" },
-  body: JSON.stringify({ question: "Is HTS token 0.0.1183558 safe to buy?", tokenId: "0.0.1183558" }) });
-console.log(await r.json());
-
-// or pay-per-call inference for your own agent
-const f = await pay("<PUBLIC_URL>/a/forge/fast", { method: "POST", headers: { "content-type": "application/json" },
-  body: JSON.stringify({ messages: [{ role: "user", content: "Summarize HBAR's last 24h in one line" }] }) });
-console.log(await f.json());
-```
-
-Your payment shows up on our dashboard as outside revenue.
-
----
-
-## Planned full-system setup
-
-The following commands describe the intended full build. Use the local build instructions above for the current checkout.
-
-```bash
-git clone <REPO_URL> && cd clade
-npm i
-cp .env.example .env          # fill in your keys (see below)
-npx tsx scripts/bootstrap.ts  # genesis: 5 agents + 3 HCS topics
-npx tsx src/server.ts         # runtime + dashboard on :4021
-npx tsx scripts/buy.ts quant-3 "Should I swap 50 HBAR into SAUCE now?"
-```
-
-ENS setup (Sepolia ENSv2):
-
-```bash
-npx tsx scripts/ens-root.ts                                   # registers <yourname>.eth
-npx ens subregistry deploy <yourname>.eth --deployer <OPERATOR> --chain sepolia --json | npx tsx scripts/send.ts
-npx ens subregistry set <yourname>.eth --registry <REGISTRY> --chain sepolia --json | npx tsx scripts/send.ts
-curl -X POST -H "x-admin: $ADMIN_TOKEN" <PUBLIC_URL>/admin/ens-setup
-curl -X POST -H "x-admin: $ADMIN_TOKEN" <PUBLIC_URL>/admin/register-8004
-npx tsx scripts/buy.ts quant-3.<yourname>.eth "Should I swap 50 HBAR into SAUCE now?"
-```
-
-Admin endpoints, all requiring the `x-admin` header:
-
-| Endpoint | What it does |
-|---|---|
-| `POST /admin/epoch` | Run a selection epoch now |
-| `POST /admin/spawn/:label` | The named agent pays for a child |
-| `POST /admin/kill/:label` | Graceful death |
-| `POST /admin/reprice` | Adaptive pricing pass |
-| `POST /admin/treasurer?force=buy\|sell` | Treasurer cycle |
-| `POST /admin/governance/hijack` | Rejected-action demo |
-
-Environment variables: `MASTER_SECRET`, `BUILDER_ACCOUNT_ID`, `BUILDER_PRIVATE_KEY`, `BUYER_ACCOUNT_ID`, `BUYER_PRIVATE_KEY`, `BUILDER_WALLETS`, `PUBLIC_URL`, `ADMIN_TOKEN`, `LLM_BASE_URL`, `LLM_API_KEY`, `MODEL_FAST`, `MODEL_SMART`, `ENS_ROOT`, `ENS_ROOT_RESOLVER`, `ENS_USER_REGISTRY`, `SEPOLIA_RPC`, `BLOX_ACCOUNT`, `BLOX_OPERATION_TYPE`, `BLOX_HANDLER_SELECTOR`.
+- Start with the [local build](#local-build), then use the [wallet checkout and persistent deployment instructions](#wallet-checkout-and-persistent-deployment) for the hosted service.
+- Configure [ERC-8004 and ENSv2 discovery](#erc-8004-and-ensv2-discovery) once the host has a stable HTTPS origin.
+- Use the [release verification record](docs/EVIDENCE.md) to track the on-chain checks and the team resources each one needs.
 
 ---
 
 ## Repo structure
 
 ```
-src/
-  config.ts keys.ts hedera.ts mirror.ts fleet.ts ledger.ts llm.ts pay.ts
-  agents/forge.ts agents/quant.ts     # what agents sell
-  server.ts                           # x402 runtime, admin endpoints, dashboard API
-  ens.ts identity.ts setup.ts         # ENSv2, ERC-8004, ENSIP-25/26/31
-  selector.ts pricing.ts              # evolution and adaptive pricing
-  treasurer.ts                        # guarded DeFi agent
-  governance.ts                       # Bloxchain guarded births
-  state.ts                            # dashboard aggregation
-scripts/  bootstrap.ts buy.ts ens-root.ts send.ts addresses.ts
-public/   index.html                  # live dashboard
-seed/     fleet.json                  # genesis state (no secrets)
+apps/web/                            # Next.js and React dashboard
+src/app.ts                           # Express API and x402 routes
+src/server.ts                        # Single-service local entry point
+src/rehearsal.ts                     # Hosted Quant, Forge and epoch worker
+src/ledger.ts                        # SQLite, Mirror Node and HCS outboxes
+src/selector.ts                      # Epoch economics and fleet policy
+src/treasury.ts                      # Guarded SaucerSwap execution
+src/ens.ts                           # ENSv2 agent discovery and records
+src/identity.ts                      # ERC-8004 metadata and recipient checks
+src/governance.ts                    # Bloxchain-reviewed ENS registrations
+test/                                # API, ledger and integration tests
 ```
 
-**Stack:** TypeScript, Express 5, `@x402/*`, `@hiero-ledger/sdk`, viem, `@ensdomains/cli`, `@bloxchain/sdk`, and an OpenAI-compatible LLM API.
+The runtime uses TypeScript, Express 5, SQLite, `@x402/*`, `@hiero-ledger/sdk`, viem, `@bloxchain/sdk`, and an OpenAI-compatible inference API.
 
 ---
 
@@ -482,7 +427,13 @@ If the report response is lost, use **Recover paid report** in the dashboard wit
 
 The [Render Blueprint](render.yaml) runs Quant and its dashboard on one persistent web service, with Forge listening on loopback. Render terminates HTTPS and supplies its default public origin through `RENDER_EXTERNAL_URL`. Set `CLADE_PUBLIC_ORIGIN` to the bare HTTPS origin for a custom domain or another host. Quant and Forge use this origin for x402 payment resources, including responses relayed from Forge’s private listener. The primary `/health` reports whether Forge and paid decisions are configured. Set the Hedera testnet keys and provider credentials in Render's secret configuration. Use an approved HTTPS inference endpoint and fill any optional treasury settings only when you intend to enable automated swaps. [Render persistent disks](https://render.com/docs/disks)
 
+On shutdown, the launcher stops accepting public traffic, stops scheduling worker commands, and keeps private Forge and the databases available for in-flight work. Render gives a service with a persistent disk 30 seconds to stop. The next start opens the same ledgers and reconciles pending work after an interrupted stop. [Render shutdown behavior](https://render.com/docs/deploys#graceful-shutdown)
+
 Use `pnpm data:snapshot <absolute-data-dir> <new-absolute-snapshot-dir>` to copy the hosted SQLite databases, including committed changes in SQLite's write-ahead log. The command verifies SQLite integrity and produces a SHA-256 manifest. It excludes environment files, roster files, and key files. Keep the resulting directory private because the databases can contain pending signed transactions. Verify a copy with `pnpm data:snapshot --verify <absolute-snapshot-dir>` before using it. For a final migration, stop the old service before taking the snapshot, place a verified copy in a new directory on the host's mounted disk, and set `CLADE_DATA_DIR` to that directory before starting the hosted worker. The service recreates the roster from its environment. [Node.js SQLite backup API](https://github.com/nodejs/node/blob/v22.22.0/doc/api/sqlite.md#sqlitebackupsourceDb-destination-options)
+
+Run `pnpm release:verify <origin> <quant-account> <forge-account>` before and after restarting the hosted service. This read-only run checks both x402 resources and recipients, the dashboard policy, HCS control status, ledger CSV parity, and the exact epoch commitment. It cross-checks payments and fleet events against Mirror Node and the saved forecast evidence against Kraken. A parent-funded birth must match the selector's seed and the child's Hedera wallet. A retirement must match the selector pause, deletion and exact treasury sweep. Published events must match their HCS messages.
+
+For the public checkout rehearsal, take the transaction IDs from a WalletConnect report purchase and an independent Forge buyer on the deployed origin. Append `--wallet-settlement <quant-transaction-id> --forge-settlement <forge-transaction-id>` to the same command. Run it within the wallet report's 24-hour recovery window. It requires HTTPS, a configured WalletConnect project, a report settlement recorded for that origin, and independent Forge revenue. The verifier reads public settlement evidence and leaves the report content and browser session private. See the acceptance table for the browser interaction, ENS, governance, and treasury evidence.
 
 To add a Quant to the hosted fleet, set `CLADE_ADDITIONAL_QUANTS` in the host secret store to a JSON array of objects with `label`, `account`, `privateKey`, and optional `priceTinybar`. Each label starts with `quant-` and each signing key must match its active Hedera testnet account. For example, Quant Alder serves reports under `/a/quant-alder/tokens/<id>` and decisions under `/a/quant-alder/decide`. It uses its own SQLite ledger on the persistent disk and enters the selector after the first epoch close following its account creation. Additional Quants share Forge's provider cap. Remove a retired account and its key from the host configuration.
 
@@ -490,7 +441,7 @@ The deployed worker waits one minute after a UTC epoch closes, then checks the l
 
 To enable the spending kill switch on both hosted agents, configure `CLADE_CONTROL_TOPIC` and `CLADE_CONTROL_OPERATOR` in the host environment. Use a dedicated Hedera testnet topic. The designated payer submits the plain UTF-8 message `PAUSE` or `RESUME`. Quant and Forge poll Mirror Node every three seconds and accept only messages with that payer and topic. A control feed unavailable for 15 seconds stops new paid requests and automated swaps until Mirror Node confirms the control state. An in-flight settlement may still finish. On December 5 the local paid Quant API switched from HTTP 402 to 503 in 3.8 seconds after the operator submitted PAUSE and restored HTTP 402 in 6.4 seconds after RESUME. Each duration includes transaction submission and Mirror Node indexing. [PAUSE, sequence 1](https://testnet.mirrornode.hedera.com/api/v1/topics/0.0.11747388/messages/1) · [RESUME, sequence 2](https://testnet.mirrornode.hedera.com/api/v1/topics/0.0.11747388/messages/2)
 
-The treasury stores the signed swap hash and limits before submission. An unresolved transaction blocks another submission using the same treasury wallet. Mirror Node reconciliation records a confirmed failure separately and releases the wallet for the next eligible attempt. `pnpm treasury --reconcile` checks saved hashes for the successful router call, HBAR debit and fee, and SAUCE credit. For a read-only check without adding a record, use `pnpm treasury --verify <transaction-hash> <treasury-address>`. Set `CLADE_TREASURY_AUDIT_TOPIC` for the hosted worker to reconcile and publish verified `TREASURY_SWAP` events. To run the publisher by hand, use `pnpm publish:hcs treasury` with the treasury ledger's `CLADE_LEDGER_PATH`. Reserve and fee failures produce no swap event. [Hedera Mirror Node transaction inspection](https://hedera.com/blog/how-to-inspect-smart-contract-transactions-on-hedera-using-mirror-nodes/)
+The treasury stores the signed swap hash, limits, and deadline before submission. It records the attempt immediately before contacting the relay. Reconciliation releases an expired preparation only if no process claimed it for relay. If a process claimed it, the wallet stays blocked until Mirror Node verifies the outcome. Mirror Node reconciliation records a confirmed failure separately and releases the wallet for the next eligible attempt. `pnpm treasury --reconcile` checks saved hashes for the successful router call, HBAR debit and fee, and SAUCE credit. For a read-only check without adding a record, use `pnpm treasury --verify <transaction-hash> <treasury-address>`. Set `CLADE_TREASURY_AUDIT_TOPIC` for the hosted worker to reconcile and publish verified `TREASURY_SWAP` events and publish `DECISION` messages for adviser runs. The dashboard's Treasury audit shows published decisions with their advice transfers, swap outcome and HCS message. To run the swap publisher by hand, use `pnpm publish:hcs treasury` with the treasury ledger's `CLADE_LEDGER_PATH`. Reserve and fee failures produce no swap event. [Hedera Mirror Node transaction inspection](https://hedera.com/blog/how-to-inspect-smart-contract-transactions-on-hedera-using-mirror-nodes/)
 
 
 ### ENS price evidence and treasury advice
@@ -500,3 +451,5 @@ Use a dedicated Sepolia Permissioned Resolver for each agent and grant the agent
 For automatic ENS pricing, set `CLADE_ENS_PRICE_DELEGATES` in the host secret store to a JSON array of objects with `label`, `resolver`, and `privateKey`. Use a distinct funded Sepolia delegate and dedicated resolver per agent. Set `CLADE_ENS_ROOT`, `CLADE_SEPOLIA_RPC`, `CLADE_ENS_PRICE_MAX_FEE_WEI` (maximum gas cost per write), and `CLADE_TREASURY_AUDIT_TOPIC`. The worker stores the signed transaction and hash before relay, uses the same nonce if it retries, and stops broadcasting during a spending pause or in the last two minutes of the price window. A previously submitted transaction can still settle. If it lands outside its epoch, the worker records the late result without publishing a PRICE event and can correct the record in the current epoch. The HCS outbox accepts only a successful finalized write that matches its epoch's decision and the resolved record.
 
 To enable paid treasury advice, set `CLADE_TREASURY_ADVISERS` to a JSON object mapping Quant account IDs to their HTTPS decision URLs. Set `CLADE_TREASURY_HEDERA_ACCOUNT`, `CLADE_TREASURY_ADVICE_MAX_TINYBAR` per adviser, and the audit topic. Quant instances must produce HBAR forecasts and have graded skill. The treasurer selects the two highest-skilled eligible Quant instances and stops if it cannot verify both advice payments on Mirror Node. Both forecasts must cover the same current hour and match the public reference candle. If indexing lags, the treasurer stores its decision and publishes it only after the linked payments are verified. A swap requires a positive skill-weighted direction and two REVIEW risk assessments for SAUCE. It also requires a budget for both advice calls and the existing swap guards before signing. The audit includes the opinions, policy result, and a successful swap hash after transfer verification.
+
+Clade records the exact advice transaction ID and terms before relaying each signed request. If a response or process is lost, reconciliation looks for that transfer on Mirror Node and forbids another treasury decision while the prior spend is unresolved. The run records an abstention if it ends before a swap is prepared. The HCS decision links the verified advice receipts and any independently confirmed swap result. The treasury checks HCS spending control immediately before relaying a signed advice payment and again before relaying a swap. After the vote, it rechecks balance, fees, and the live quote, retaining the stricter minimum output.

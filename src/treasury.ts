@@ -4,10 +4,10 @@ import { hederaTestnet } from "viem/chains";
 import { identityClient } from "./identity.ts";
 import { openLedger } from "./ledger.ts";
 import { exceedsCombinedTreasuryBudget, guardAdviceBudget, guardTreasurySwap, treasuryGasBudget, weibarsPerTinybar } from "./treasury-policy.ts";
-import { hbarCloses } from "./forecast.ts";
-import { adviceVote, chooseAdvisers, purchaseAdvice } from "./treasury-advice.ts";
-import { setTimeout as wait } from "node:timers/promises";
+import { adviceVote, chooseAdvisers, collectVerifiedAdvice, TreasuryAdviceError } from "./treasury-advice.ts";
 import { treasurySenderMatches, treasuryTransferEvidence } from "./treasury-evidence.ts";
+import { createControlTopic } from "./control-topic.ts";
+import { isEntityId } from "./token-report.ts";
 
 const router = getAddress("0x0000000000000000000000000000000000004b40");
 const factory = getAddress("0x00000000000000000000000000000000000026e7");
@@ -71,7 +71,19 @@ function recordSwapOutcome(ledger: ReturnType<typeof openLedger>, evidence: Awai
 }
 
 const adviceToken = "0.0.1183558";
-const nowTimestamp = () => (Date.now() / 1000).toFixed(3).padEnd(20, "0");
+
+function treasurySpendingControl() {
+  const { CLADE_CONTROL_TOPIC: topic, CLADE_CONTROL_OPERATOR: operator } = process.env;
+  if (!topic && !operator) return async () => {};
+  if (!topic || !operator || ![topic, operator].every((id) => isEntityId(id) && id !== "0.0.0")) {
+    throw new Error("Configure a valid HCS control topic and operator");
+  }
+  const control = createControlTopic(topic, operator);
+  return async () => {
+    await control.poll();
+    if (control.status().paused) throw new Error("Treasury spending is paused on HCS");
+  };
+}
 
 async function run() {
   const [amountInput, mode, ownerInput] = process.argv.slice(2);
@@ -79,6 +91,9 @@ async function run() {
   if (amountInput === "--reconcile") {
     const ledger = openLedger(ledgerPath, new Set(), new Set());
     try {
+      ledger.recoverTreasuryAdvice();
+      await ledger.reconcileTreasuryAdviceRelays();
+      ledger.expireUnsentTreasurySwaps();
       for (const pending of ledger.pendingTreasurySwaps()) {
         try {
           const evidence = await verifySwap(pending.hash, getAddress(pending.owner));
@@ -156,11 +171,17 @@ async function run() {
   if (!key || !isHex(key) || size(key) !== 32) throw new Error("Set a dedicated Hedera testnet treasury signing key");
   const account = privateKeyToAccount(key as Hex);
   if (account.address !== owner) throw new Error("Treasury signer must match the simulated recipient");
+  const allowSpending = treasurySpendingControl();
+  await allowSpending();
   const ledger = openLedger(ledgerPath, new Set(), new Set());
+  let adviceEpoch: number | undefined;
+  let stopReason = "Advice did not reach a verified decision";
   try {
+    ledger.recoverTreasuryAdvice();
+    ledger.expireUnsentTreasurySwaps();
     if (ledger.hasPendingTreasurySwap(owner)) throw new Error("Reconcile the unresolved treasury transaction before another swap");
     const advisersConfig = process.env.CLADE_TREASURY_ADVISERS;
-    let advice: { epoch: number; opinions: Awaited<ReturnType<typeof purchaseAdvice>>[]; probabilityUp: number } | undefined;
+    let advice: ({ epoch: number } & Awaited<ReturnType<typeof collectVerifiedAdvice>>) | undefined;
     if (advisersConfig) {
       const { CLADE_SELECTOR_PATH: selectorPath, CLADE_TREASURY_HEDERA_ACCOUNT: treasury,
         CLADE_TREASURY_AUDIT_TOPIC: auditTopic } = process.env;
@@ -178,40 +199,18 @@ async function run() {
       if (advisers.length < 2) throw new Error("Two active quants with graded skill are required");
       const cap = tinybars(process.env.CLADE_TREASURY_ADVICE_MAX_TINYBAR, "per-adviser tinybar cap");
       guardAdviceBudget(balance, reserve, amount, budget.estimatedFee, cap);
-      if (!ledger.reserveBudget(`treasury-advice:${decision.epoch}`, 1n, 1n)) throw new Error("Advice was already attempted in this epoch");
-      const opinions: Awaited<ReturnType<typeof purchaseAdvice>>[] = [];
-      const payments: string[] = [];
-      const verifyAdvice = async () => {
-        for (let attempt = 0; attempt < 5; attempt++) {
-          await ledger.reconcile();
-          if (payments.every((tx) => ledger.verifiedSettlement(tx))) return;
-          await wait(2000);
-        }
-        throw new Error("Mirror Node has not verified both advice payments");
-      };
-      try {
-        for (const adviser of advisers) {
-          opinions.push(await purchaseAdvice(adviser, treasury, key.slice(2), cap, adviceToken, (payment) => {
-            ledger.record(payment);
-            payments.push(payment.transaction);
-          }));
-        }
-        await verifyAdvice();
-        const vote = adviceVote(opinions);
-        if (!vote?.buy) throw new Error("Advisers did not approve the same current HBAR forecast window");
-        const candles = await hbarCloses(Date.now() / 1000);
-        if (candles.get(opinions[0]!.baselineAt) !== opinions[0]!.baselineUsd) {
-          throw new Error("The advisers' baseline did not match the public HBAR reference candle");
-        }
-        advice = { epoch: decision.epoch, opinions, probabilityUp: vote.probabilityUp };
-      } catch (error) {
-        ledger.recordMarketEvent(`decision:${decision.epoch}`, nowTimestamp(), {
-          event: "DECISION", epoch: decision.epoch, tokenId: adviceToken, payments, opinions,
-          guard: error instanceof Error ? error.message.slice(0, 90) : "Advice unavailable", swap: null,
-        }, payments);
-        throw error;
+      if (!ledger.beginTreasuryAdvice(decision.epoch, owner, treasury, adviceToken, advisers.map((adviser) => adviser.account))) {
+        throw new Error("Advice was already attempted or the treasury has another unresolved decision");
       }
+      adviceEpoch = decision.epoch;
+      advice = {
+        epoch: decision.epoch,
+        ...await collectVerifiedAdvice(ledger, {
+          epoch: decision.epoch, advisers, treasury, key: key.slice(2), cap, token: adviceToken,
+        }, allowSpending),
+      };
     }
+    stopReason = "Treasury swap was blocked after the paid advice";
     if (!ledger.reserveBudget(`treasury-swap:${owner}`, 1n, 3n)) throw new Error("Daily treasury swap limit reached");
     const wallet = createWalletClient({
       account, chain: hederaTestnet, transport: http(process.env.CLADE_HEDERA_RPC, { timeout: 8000 }),
@@ -220,41 +219,50 @@ async function run() {
     let sendGas = gas;
     let sendGasPrice = gasPrice;
     let sendFee = budget.estimatedFee;
+    let sendMinimum = amountOutMin;
     if (advice) {
-      const [latestBlock, latestGasPrice, latestBalance] = await Promise.all([
+      stopReason = "Updated budget or forecast failed treasury limits";
+      const [latestBlock, latestGasPrice, latestBalance, latestAmounts] = await Promise.all([
         client.getBlock(), client.getGasPrice(), client.getBalance({ address: owner }),
+        client.readContract({ address: router, abi: routerAbi, functionName: "getAmountsOut", args: [amount, path] }),
       ]);
+      if (latestAmounts[0] !== amount || !latestAmounts[1] || latestAmounts.length !== 2) throw new Error("Invalid updated SaucerSwap quote");
+      const latestMin = guardTreasurySwap({
+        amount, balance: latestBalance / weibarsPerTinybar, reserve, fees: 1n, quote: latestAmounts[1], minimumFloor, slippageBps: 100n,
+      }).amountOutMin;
+      if (latestMin > sendMinimum) sendMinimum = latestMin;
       sendDeadline = latestBlock.timestamp + 90n;
       sendGasPrice = latestGasPrice;
-      sendGas = (await client.estimateContractGas((await simulate(owner, amountOutMin, sendDeadline)).request) * 120n + 99n) / 100n;
+      sendGas = (await client.estimateContractGas((await simulate(owner, sendMinimum, sendDeadline)).request) * 120n + 99n) / 100n;
       const current = treasuryGasBudget({ gas: sendGas, gasPrice: sendGasPrice, amount,
         balance: latestBalance / weibarsPerTinybar, reserve, feeCap: fees });
       const spent = advice.opinions.reduce((sum, opinion) => sum + BigInt(opinion.amountTinybar), 0n);
       if (current.overFeeCap || current.shortfall > 0n ||
           exceedsCombinedTreasuryBudget(balance, reserve, amount, current.estimatedFee, spent) ||
           !adviceVote(advice.opinions)?.buy) {
-        ledger.recordMarketEvent(`decision:${advice.epoch}`, nowTimestamp(), {
-          event: "DECISION", ...advice, tokenId: adviceToken, guard: "Updated budget or forecast failed", swap: null,
-        });
-        throw new Error("Updated budget or forecast failed treasury limits");
+        throw new Error(stopReason);
       }
       sendFee = current.estimatedFee;
     }
+    stopReason = "Treasury could not prepare the approved swap";
     const transaction = await wallet.prepareTransactionRequest({
       account, to: router, chain: hederaTestnet, value: amount * weibarsPerTinybar,
       data: encodeFunctionData({ abi: routerAbi, functionName: "swapExactETHForTokens",
-        args: [amountOutMin, path, owner, sendDeadline] }),
+        args: [sendMinimum, path, owner, sendDeadline] }),
       type: "legacy", gas: sendGas, gasPrice: sendGasPrice,
     });
     const serializedTransaction = await account.signTransaction(transaction);
     const hash = keccak256(serializedTransaction);
-    const stored = ledger.noteTreasurySwap(hash, owner, amount, amountOutMin, sendFee, advice ? {
+    stopReason = "Treasury spending control blocked the approved swap";
+    await allowSpending();
+    const stored = ledger.noteTreasurySwap(hash, owner, amount, sendMinimum, sendFee, advice ? {
       epoch: advice.epoch,
-      decision: { opinions: advice.opinions, probabilityUp: advice.probabilityUp, tokenId: adviceToken, guard: "passed",
+      decision: { probabilityUp: advice.probabilityUp, tokenId: adviceToken, guard: "passed",
         amountTinybar: String(amount), reserveTinybar: String(reserve), feeCapTinybar: String(fees),
-        minimumSauceAtomic: String(amountOutMin) },
-    } : undefined);
+        minimumSauceAtomic: String(sendMinimum) },
+    } : undefined, Number(sendDeadline));
     if (!stored) throw new Error("A treasury submission is already recorded; reconcile it before attempting another");
+    if (!ledger.claimTreasurySwapDispatch(hash)) throw new Error("The prepared swap expired before relay");
     const submittedHash = await wallet.sendRawTransaction({ serializedTransaction });
     if (submittedHash !== hash) throw new Error("The relay returned an unexpected transaction hash");
     console.log(JSON.stringify({ hash, state: "submitted" }));
@@ -264,6 +272,11 @@ async function run() {
     recordSwapOutcome(ledger, evidence);
     if (evidence.state === "failed") process.exitCode = 1;
     console.log(JSON.stringify(evidence, null, 2));
+  } catch (error) {
+    if (adviceEpoch !== undefined) {
+      ledger.stopTreasuryAdvice(adviceEpoch, error instanceof TreasuryAdviceError ? error.message : stopReason);
+    }
+    throw error;
   } finally {
     ledger.close();
   }

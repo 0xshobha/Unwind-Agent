@@ -48,7 +48,9 @@ export function startEpochWorker(fleet: string, selectorPath: string, environmen
   const treasury = auditTopic && environment.CLADE_LEDGER_PATH
     ? openLedger(environment.CLADE_LEDGER_PATH, new Set(), new Set()) : undefined;
   let running: Promise<void> | undefined;
+  let stopping = false;
   async function command(script: string, args: string[]) {
+    if (stopping) return;
     const path = fileURLToPath(new URL(script, import.meta.url));
     const result = await execute(process.execPath, [path, ...args], {
       env: { ...environment, CLADE_SELECTOR_PATH: selectorPath }, timeout: 90_000, maxBuffer: 64 * 1024,
@@ -64,15 +66,15 @@ export function startEpochWorker(fleet: string, selectorPath: string, environmen
   }
 
   async function publishTreasuryAudit() {
-    if (!treasury || !auditTopic) return;
+    if (stopping || !treasury || !auditTopic) return;
     await treasury.reconcile();
-    if (treasury.pendingTreasurySwaps().length) await command("./treasury.js", ["--reconcile"]);
+    if (treasury.pendingTreasurySwaps().length || treasury.hasTreasuryAdviceWork()) await command("./treasury.js", ["--reconcile"]);
     if (treasury.treasuryPublications.next(auditTopic)) await command("./hcs.js", ["treasury"]);
     if (treasury.marketPublications.next(auditTopic)) await command("./hcs.js", ["market"]);
   }
 
   function tick() {
-    running ??= runEpochCycle(state, fleet, environment, command, new Date(), spendingAllowed)
+    running ??= runEpochCycle(state, fleet, environment, command, new Date(), () => !stopping && (spendingAllowed?.() ?? true))
       .catch((error: unknown) => logFailure("epoch cycle", error))
       .then(async () => {
         if (state.pendingBirths().length) await command("./birth.js", ["--reconcile"]);
@@ -97,6 +99,7 @@ export function startEpochWorker(fleet: string, selectorPath: string, environmen
   tick();
   const timer = setInterval(tick, 30_000);
   return async () => {
+    stopping = true;
     clearInterval(timer);
     await running;
     state.close();

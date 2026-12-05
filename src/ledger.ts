@@ -1,4 +1,4 @@
-import type { EpochDecision, FleetBirth, FleetBootstrap, FleetRetirement, LedgerEntry, LedgerSnapshot, Settlement, TokenReport, TreasurySettlement, TreasurySwapFailure, WalletRelay } from "./contracts.ts";
+import type { EpochDecision, FleetBirth, FleetBootstrap, FleetRetirement, LedgerEntry, LedgerSnapshot, Settlement, TokenReport, TreasuryAuditDecision, TreasurySettlement, TreasurySwapFailure, WalletRelay } from "./contracts.ts";
 import { createHash } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
@@ -143,6 +143,10 @@ export function openLedger(path: string, team: ReadonlySet<string>, independent:
       report TEXT NOT NULL
     ) STRICT;
     CREATE INDEX IF NOT EXISTS wallet_reports_expiry ON wallet_reports(expires_at);
+    CREATE TABLE IF NOT EXISTS wallet_report_origins (
+      tx TEXT PRIMARY KEY REFERENCES wallet_reports(tx) ON DELETE CASCADE,
+      origin TEXT NOT NULL
+    ) STRICT;
     CREATE TABLE IF NOT EXISTS selector_epochs (
       epoch INTEGER PRIMARY KEY,
       decision TEXT NOT NULL
@@ -273,10 +277,38 @@ export function openLedger(path: string, team: ReadonlySet<string>, independent:
       consensus_timestamp TEXT NOT NULL,
       result TEXT NOT NULL
     ) STRICT;
+    CREATE TABLE IF NOT EXISTS treasury_swap_dispatch (
+      hash TEXT PRIMARY KEY REFERENCES treasury_swaps(hash),
+      deadline INTEGER NOT NULL,
+      claimed_at INTEGER,
+      expired_at INTEGER
+    ) STRICT;
     CREATE TABLE IF NOT EXISTS treasury_advice (
       hash TEXT PRIMARY KEY REFERENCES treasury_swaps(hash),
       epoch INTEGER NOT NULL,
       decision TEXT NOT NULL
+    ) STRICT;
+    CREATE TABLE IF NOT EXISTS treasury_advice_runs (
+      epoch INTEGER PRIMARY KEY,
+      owner TEXT NOT NULL,
+      treasury_account TEXT NOT NULL,
+      token_id TEXT NOT NULL,
+      advisers TEXT NOT NULL,
+      started_at INTEGER NOT NULL,
+      outcome TEXT,
+      guard TEXT
+    ) STRICT;
+    CREATE UNIQUE INDEX IF NOT EXISTS treasury_collecting_owner ON treasury_advice_runs(owner) WHERE outcome IS NULL;
+    CREATE TABLE IF NOT EXISTS treasury_advice_payments (
+      tx TEXT PRIMARY KEY,
+      epoch INTEGER NOT NULL REFERENCES treasury_advice_runs(epoch),
+      sender TEXT NOT NULL,
+      recipient TEXT NOT NULL,
+      tinybar TEXT NOT NULL,
+      valid_start INTEGER,
+      valid_through INTEGER,
+      expired INTEGER NOT NULL DEFAULT 0,
+      opinion TEXT
     ) STRICT;
     CREATE TABLE IF NOT EXISTS treasury_publications (
       topic TEXT NOT NULL,
@@ -313,6 +345,19 @@ export function openLedger(path: string, team: ReadonlySet<string>, independent:
 
   const linkMarketPayment = db.prepare("INSERT INTO market_event_payments (market, settlement) VALUES (?, ?)");
   const saveMarketEvent = db.prepare("INSERT INTO market_events VALUES (?, ?, ?) ON CONFLICT DO NOTHING");
+  const publishedDecisions = db.prepare(`
+    SELECT e.tx, e.evidence, p.sequence, s.evidence AS swap_evidence
+    FROM market_events e JOIN market_publications p ON p.market = e.tx
+    LEFT JOIN treasury_swaps s ON s.hash = lower(json_extract(e.evidence, '$.swap'))
+    WHERE p.topic = ? AND p.sequence IS NOT NULL AND json_extract(e.evidence, '$.event') = 'DECISION'
+      AND json_type(e.evidence, '$.epoch') = 'integer' AND json_type(e.evidence, '$.guard') = 'text'
+    ORDER BY e.consensus_timestamp DESC, e.tx DESC LIMIT 30
+  `);
+  const verifiedMarketPayments = db.prepare(`
+    SELECT r.tx, r.recipient, r.tinybar
+    FROM market_event_payments p JOIN settlements r ON r.tx = p.settlement
+    WHERE p.market = ? AND r.consensus_timestamp IS NOT NULL ORDER BY r.recipient, r.tx
+  `);
   const getOne = db.prepare("SELECT * FROM settlements WHERE tx = ?");
   const add = db.prepare("INSERT INTO settlements (tx, sender, recipient, tinybar, kind) VALUES (?, ?, ?, ?, ?) ON CONFLICT(tx) DO NOTHING");
   const mark = db.prepare("UPDATE settlements SET consensus_timestamp = ? WHERE tx = ? AND consensus_timestamp IS NULL");
@@ -334,12 +379,20 @@ export function openLedger(path: string, team: ReadonlySet<string>, independent:
   const checkRelay = db.prepare("UPDATE wallet_relays SET attempted_at = ? WHERE tx = ?");
   const clearRelay = db.prepare("DELETE FROM wallet_relays WHERE tx = ?");
   const saveWalletReport = db.prepare("INSERT INTO wallet_reports VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING");
+  const saveWalletReportOrigin = db.prepare("INSERT INTO wallet_report_origins VALUES (?, ?)");
   const pruneWalletReports = db.prepare("DELETE FROM wallet_reports WHERE expires_at <= ?");
   const getWalletReport = db.prepare(`
     SELECT r.report, s.consensus_timestamp FROM wallet_reports r
     LEFT JOIN settlements s ON s.tx = r.tx AND s.sender = r.sender AND s.recipient = r.recipient
       AND s.tinybar = r.tinybar AND s.kind = 'revenue'
     WHERE r.tx = ? AND r.session_hash = ? AND r.expires_at > ?
+  `);
+  const hasSettledWalletReport = db.prepare(`
+    SELECT 1 FROM wallet_reports r
+    JOIN wallet_report_origins o ON o.tx = r.tx
+    JOIN settlements s ON s.tx = r.tx AND s.sender = r.sender AND s.recipient = r.recipient
+      AND s.tinybar = r.tinybar AND s.kind = 'revenue'
+    WHERE r.tx = ? AND o.origin = ? AND r.expires_at > ? AND s.consensus_timestamp IS NOT NULL
   `);
 
   const reserve = db.prepare(`
@@ -509,15 +562,51 @@ export function openLedger(path: string, team: ReadonlySet<string>, independent:
     };
   }
 
-  const unresolvedSwap = "tx IS NULL AND NOT EXISTS (SELECT 1 FROM treasury_swap_failures WHERE hash = treasury_swaps.hash)";
+  const unresolvedSwap = `tx IS NULL
+    AND NOT EXISTS (SELECT 1 FROM treasury_swap_failures WHERE hash = treasury_swaps.hash)
+    AND NOT EXISTS (SELECT 1 FROM treasury_swap_dispatch WHERE hash = treasury_swaps.hash AND expired_at IS NOT NULL)`;
   const pendingSwaps = db.prepare(`SELECT hash, owner FROM treasury_swaps WHERE ${unresolvedSwap} ORDER BY rowid LIMIT 10`);
   const pendingSwapFor = db.prepare(`SELECT hash FROM treasury_swaps WHERE lower(owner) = ? AND ${unresolvedSwap} LIMIT 1`);
   const failSwap = db.prepare(`INSERT INTO treasury_swap_failures (hash, consensus_timestamp, result)
     SELECT hash, ?, ? FROM treasury_swaps WHERE hash = ? AND lower(owner) = ? AND ${unresolvedSwap}`);
   const noteSwap = db.prepare(`INSERT INTO treasury_swaps (hash, owner, input_tinybar, minimum_sauce, fee_cap)
     VALUES (?, ?, ?, ?, ?) ON CONFLICT(hash) DO NOTHING`);
+  const prepareSwapDispatch = db.prepare("INSERT INTO treasury_swap_dispatch (hash, deadline) VALUES (?, ?)");
+  const claimSwapDispatch = db.prepare(`
+    UPDATE treasury_swap_dispatch SET claimed_at = ?
+    WHERE hash = ? AND claimed_at IS NULL AND expired_at IS NULL AND deadline > ?
+      AND EXISTS (SELECT 1 FROM treasury_swaps WHERE hash = treasury_swap_dispatch.hash AND ${unresolvedSwap})
+  `);
+  const expireSwapDispatches = db.prepare(`
+    UPDATE treasury_swap_dispatch SET expired_at = ?
+    WHERE claimed_at IS NULL AND expired_at IS NULL AND deadline <= ?
+      AND EXISTS (SELECT 1 FROM treasury_swaps WHERE hash = treasury_swap_dispatch.hash AND ${unresolvedSwap})
+    RETURNING hash
+  `);
   const noteAdvice = db.prepare("INSERT INTO treasury_advice VALUES (?, ?, ?)");
   const getAdvice = db.prepare("SELECT epoch, decision FROM treasury_advice WHERE hash = ?");
+  const startAdviceRun = db.prepare("INSERT INTO treasury_advice_runs VALUES (?, ?, ?, ?, ?, ?, NULL, NULL) ON CONFLICT DO NOTHING");
+  const openAdviceRun = db.prepare("SELECT * FROM treasury_advice_runs WHERE epoch = ? AND outcome IS NULL");
+  const openAdviceForOwner = db.prepare("SELECT epoch FROM treasury_advice_runs WHERE owner = ? AND outcome IS NULL");
+  const unresolvedAbstentions = `outcome = 'abstained' AND NOT EXISTS (
+    SELECT 1 FROM market_events WHERE tx = 'decision:' || treasury_advice_runs.epoch
+  )`;
+  const pendingAbstentions = db.prepare(`SELECT * FROM treasury_advice_runs WHERE ${unresolvedAbstentions}`);
+  const listAdviceWork = db.prepare(`SELECT epoch FROM treasury_advice_runs WHERE outcome IS NULL OR (${unresolvedAbstentions}) LIMIT 1`);
+  const expiredAdviceRuns = db.prepare("SELECT epoch FROM treasury_advice_runs WHERE outcome IS NULL AND started_at <= ?");
+  const closeAdviceRun = db.prepare("UPDATE treasury_advice_runs SET outcome = ?, guard = ? WHERE epoch = ? AND outcome IS NULL");
+  const linkAdvicePayment = db.prepare(`INSERT INTO treasury_advice_payments (tx, epoch, sender, recipient, tinybar, valid_start, valid_through)
+    VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`);
+  const advicePaymentRun = db.prepare("SELECT * FROM treasury_advice_payments WHERE tx = ?");
+  const saveAdviceOpinion = db.prepare("UPDATE treasury_advice_payments SET opinion = ? WHERE epoch = ? AND tx = ? AND opinion IS NULL");
+  const advicePayments = db.prepare(`SELECT p.*, s.tx AS recorded_tx, s.consensus_timestamp FROM treasury_advice_payments p
+    LEFT JOIN settlements s ON s.tx = p.tx WHERE p.epoch = ? ORDER BY p.rowid`);
+  const pendingAdviceRelays = db.prepare(`SELECT p.*, 'cost' AS kind, NULL AS consensus_timestamp FROM treasury_advice_payments p
+    LEFT JOIN settlements s ON s.tx = p.tx WHERE p.expired = 0 AND p.valid_through IS NOT NULL AND s.tx IS NULL ORDER BY p.valid_through LIMIT 10`);
+  const unresolvedAdviceForOwner = db.prepare(`SELECT p.tx FROM treasury_advice_payments p
+    JOIN treasury_advice_runs r ON p.epoch = r.epoch LEFT JOIN settlements s ON s.tx = p.tx
+    WHERE r.owner = ? AND p.expired = 0 AND s.consensus_timestamp IS NULL LIMIT 1`);
+  const expireAdviceRelay = db.prepare("UPDATE treasury_advice_payments SET expired = 1 WHERE tx = ?");
   function atomic<Result>(work: () => Result) {
     db.exec("BEGIN IMMEDIATE");
     try {
@@ -527,6 +616,63 @@ export function openLedger(path: string, team: ReadonlySet<string>, independent:
     } catch (error) {
       db.exec("ROLLBACK");
       throw error;
+    }
+  }
+
+  function enqueueMarketEvent(id: string, observedAt: string, event: Record<string, unknown>, payments: ReadonlyArray<string>) {
+    const evidence = JSON.stringify(event);
+    if (Buffer.byteLength(evidence) > 950) throw new Error("Market event exceeds one HCS message");
+    if (!saveMarketEvent.run(id, observedAt, evidence).changes) return false;
+    for (const transaction of new Set(payments.map(normalizeTransactionId))) {
+      if (!getOne.get(transaction)) throw new Error("The audit event references an unknown payment");
+      linkMarketPayment.run(id, transaction);
+    }
+    return true;
+  }
+
+  function adviceSnapshot(epoch: number) {
+    const rows = advicePayments.all(epoch);
+    return {
+      rows, payments: rows.filter((row) => row.recorded_tx).map((row) => row.tx as string),
+      opinions: rows.flatMap((row) => typeof row.opinion === "string" ? [JSON.parse(row.opinion)] : []),
+      pendingRelay: rows.some((row) => !row.recorded_tx && row.expired !== 1),
+    };
+  }
+
+  function enqueueAbstention(run: Record<string, unknown>, now: Date) {
+    const epoch = run.epoch as number;
+    const { opinions, payments, pendingRelay } = adviceSnapshot(epoch);
+    if (pendingRelay) return;
+    const seconds = Math.floor(now.getTime() / 1000);
+    const nanos = String(now.getTime() % 1000).padStart(3, "0") + "000000";
+    enqueueMarketEvent(`decision:${epoch}`, `${seconds}.${nanos}`, {
+      event: "DECISION", epoch, tokenId: run.token_id, advisers: JSON.parse(run.advisers as string),
+      opinions, payments, guard: run.guard, swap: null,
+    }, payments);
+  }
+
+  function stopAdviceRun(epoch: number, guard: string, now: Date) {
+    const run = openAdviceRun.get(epoch);
+    if (!run) return false;
+    const message = guard.slice(0, 90);
+    if (!closeAdviceRun.run("abstained", message, epoch).changes) return false;
+    enqueueAbstention({ ...run, guard: message }, now);
+    return true;
+  }
+
+  function noteAdvicePayment(epoch: number, payment: Settlement, relay?: WalletRelay) {
+    const tx = normalizeTransactionId(payment.transaction);
+    const run = openAdviceRun.get(epoch);
+    if (!run || payment.kind !== "cost" || payment.from !== run.treasury_account ||
+        !(JSON.parse(run.advisers as string) as string[]).includes(payment.to)) throw new Error("Advice payment does not match an open treasury decision");
+    if (advicePayments.all(epoch).some((row) => row.recipient === payment.to && row.tx !== tx)) {
+      throw new Error("This Quant already received payment for the decision");
+    }
+    linkAdvicePayment.run(tx, epoch, payment.from, payment.to, payment.amountTinybar, relay?.validStart ?? null, relay?.validThrough ?? null);
+    const saved = advicePaymentRun.get(tx);
+    if (saved?.epoch !== epoch || saved.sender !== payment.from || saved.recipient !== payment.to || saved.tinybar !== payment.amountTinybar ||
+        (relay && (saved.valid_start !== relay.validStart || saved.valid_through !== relay.validThrough))) {
+      throw new Error("Advice payment does not match its recorded transaction");
     }
   }
   const getSwap = db.prepare("SELECT * FROM treasury_swaps WHERE hash = ?");
@@ -556,6 +702,30 @@ export function openLedger(path: string, team: ReadonlySet<string>, independent:
     }
   }
 
+  async function checkRelayOutcome(receipt: LedgerEntry, row: Record<string, unknown>, get: typeof fetch) {
+    const url = `${testnetMirror}/transactions/${receipt.transaction}`;
+    async function observe() {
+      const response = await get(url, { signal: AbortSignal.timeout(5000), redirect: "error" }).catch(() => undefined);
+      if (response?.status === 404) return { indexed: true };
+      if (!response?.ok) return { indexed: false };
+      const body: unknown = await response.json().catch(() => null);
+      if (!record(body) || !Array.isArray(body.transactions)) return { indexed: false };
+      const timestamp = verifyTransfer(body, receipt);
+      const second = timestamp ? Number(timestamp.split(".")[0]) : NaN;
+      return { indexed: true, timestamp: second >= Number(row.valid_start) && second <= Number(row.valid_through)
+        ? timestamp : undefined };
+    }
+    let observation = await observe();
+    let expired = false;
+    const watermark = Number(row.valid_through) + mirrorIndexingGraceSeconds + 1;
+    if (observation.indexed && !observation.timestamp && Math.floor(Date.now() / 1000) >= watermark &&
+        await mirrorReachedWatermark(watermark, get).catch(() => false)) {
+      observation = await observe();
+      expired = observation.indexed && !observation.timestamp;
+    }
+    return { timestamp: observation.timestamp, expired };
+  }
+
   async function reconcileRelays(rows: Record<string, unknown>[], get: typeof fetch) {
     for (const row of rows) {
       const receipt = entry(row);
@@ -565,27 +735,7 @@ export function openLedger(path: string, team: ReadonlySet<string>, independent:
         continue;
       }
       checkRelay.run(Date.now(), tx);
-      const url = `${testnetMirror}/transactions/${tx}`;
-      async function observe() {
-        const response = await get(url, { signal: AbortSignal.timeout(5000), redirect: "error" }).catch(() => undefined);
-        if (response?.status === 404) return { indexed: true };
-        if (!response?.ok) return { indexed: false };
-        const body: unknown = await response.json().catch(() => null);
-        if (!record(body) || !Array.isArray(body.transactions)) return { indexed: false };
-        const timestamp = verifyTransfer(body, receipt);
-        const second = timestamp ? Number(timestamp.split(".")[0]) : NaN;
-        return { indexed: true, timestamp: second >= Number(row.valid_start) && second <= Number(row.valid_through)
-          ? timestamp : undefined };
-      }
-      let observation = await observe();
-      let expired = false;
-      const watermark = Number(row.valid_through) + mirrorIndexingGraceSeconds + 1;
-      if (observation.indexed && !observation.timestamp && Math.floor(Date.now() / 1000) >= watermark &&
-          await mirrorReachedWatermark(watermark, get).catch(() => false)) {
-        observation = await observe();
-        expired = observation.indexed && !observation.timestamp;
-      }
-      const timestamp = observation.timestamp;
+      const { timestamp, expired } = await checkRelayOutcome(receipt, row, get);
       if (timestamp) {
         atomic(() => {
           recordSettlement(receipt);
@@ -596,6 +746,59 @@ export function openLedger(path: string, team: ReadonlySet<string>, independent:
     }
   }
   return {
+    beginTreasuryAdvice(epoch: number, owner: string, treasury: string, tokenId: string, advisers: string[], now = new Date()) {
+      if (advisers.length !== 2 || new Set(advisers).size !== 2 || advisers.includes(treasury)) throw new Error("Treasury advice requires two distinct Quants");
+      const address = owner.toLowerCase();
+      return atomic(() => !pendingSwapFor.get(address) && !unresolvedAdviceForOwner.get(address) &&
+        startAdviceRun.run(epoch, address, treasury, tokenId, JSON.stringify(advisers), now.getTime()).changes === 1);
+    },
+    recordTreasuryAdviceIntent(epoch: number, relay: WalletRelay) {
+      return atomic(() => noteAdvicePayment(epoch, relay, relay));
+    },
+    recordTreasuryAdvicePayment(epoch: number, payment: Settlement) {
+      return atomic(() => {
+        noteAdvicePayment(epoch, payment);
+        recordSettlement(payment);
+      });
+    },
+    recordTreasuryAdviceOpinion(epoch: number, transaction: string, opinion: Record<string, unknown>) {
+      const tx = normalizeTransactionId(transaction);
+      return atomic(() => {
+        if (!openAdviceRun.get(epoch) || !saveAdviceOpinion.run(JSON.stringify(opinion), epoch, tx).changes) {
+          throw new Error("Advice opinion does not match a recorded paid request");
+        }
+      });
+    },
+    hasTreasuryAdviceWork() {
+      return listAdviceWork.get() !== undefined;
+    },
+    stopTreasuryAdvice(epoch: number, guard: string, now = new Date()) {
+      return atomic(() => stopAdviceRun(epoch, guard, now));
+    },
+    recoverTreasuryAdvice(now = new Date()) {
+      return atomic(() => expiredAdviceRuns.all(now.getTime() - 300_000).filter(({ epoch }) =>
+        stopAdviceRun(epoch as number, "Decision interrupted before a swap was prepared", now)).length);
+    },
+    async reconcileTreasuryAdviceRelays(get = fetch) {
+      for (const row of pendingAdviceRelays.all()) {
+        const receipt = entry(row);
+        const { timestamp, expired } = await checkRelayOutcome(receipt, row, get);
+        if (timestamp) {
+          atomic(() => {
+            recordSettlement(receipt);
+            mark.run(timestamp, receipt.transaction);
+          });
+        } else if (expired) expireAdviceRelay.run(receipt.transaction);
+      }
+      atomic(() => { for (const run of pendingAbstentions.all()) enqueueAbstention(run, new Date()); });
+    },
+    async reconcileTransactions(transactions: string[], get = fetch) {
+      const pending = transactions.flatMap((transaction) => {
+        const receipt = settlement(transaction);
+        return receipt && !receipt.consensusTimestamp ? [receipt] : [];
+      });
+      await reconcileReceipts(pending, get);
+    },
     noteWalletRelay(item: WalletRelay) {
       const tx = normalizeTransactionId(item.transaction);
       if (getOne.get(tx)) return;
@@ -606,18 +809,23 @@ export function openLedger(path: string, team: ReadonlySet<string>, independent:
         throw new Error("Conflicting wallet relay details for an existing transaction");
       }
     },
-    saveWalletReport(payment: WalletRelay, sessionHash: string, report: TokenReport, lifetimeMs: number, now = Date.now()) {
+    saveWalletReport(payment: WalletRelay, sessionHash: string, report: TokenReport, lifetimeMs: number, origin?: string) {
       atomic(() => {
+        const now = Date.now();
         if (getOne.get(payment.transaction) || Math.floor(now / 1000) > payment.validThrough) return;
         pruneWalletReports.run(now);
-        saveWalletReport.run(payment.transaction, sessionHash, payment.from, payment.to, payment.amountTinybar,
-          now + lifetimeMs, JSON.stringify(report));
+        const inserted = saveWalletReport.run(payment.transaction, sessionHash, payment.from, payment.to, payment.amountTinybar,
+          now + lifetimeMs, JSON.stringify(report)).changes;
+        if (inserted && origin) saveWalletReportOrigin.run(payment.transaction, origin);
       });
     },
     recoverWalletReport(transaction: string, sessionHash: string, now = Date.now()) {
       const row = getWalletReport.get(transaction, sessionHash, now);
       if (!row) return;
       return row.consensus_timestamp ? { report: JSON.parse(row.report as string) as TokenReport } : { report: null };
+    },
+    hasSettledWalletReport(transaction: string, origin: string, now = Date.now()) {
+      return Boolean(hasSettledWalletReport.get(transaction, origin, now));
     },
     pendingEnsPrices() {
       return ensPrices.all().map((row) => ({
@@ -631,19 +839,49 @@ export function openLedger(path: string, team: ReadonlySet<string>, independent:
     finishEnsPrice(hash: string, outcome: "verified" | "reverted" | "late" | "replaced") {
       return finishEnsPrice.run(outcome, hash).changes === 1;
     },
-    noteTreasurySwap(hash: string, owner: string, input: bigint, minimum: bigint, feeCap: bigint, advice?: { epoch: number; decision: Record<string, unknown> }) {
+    noteTreasurySwap(hash: string, owner: string, input: bigint, minimum: bigint, feeCap: bigint,
+      advice?: { epoch: number; decision: Record<string, unknown> }, deadline?: number) {
       if (!/^0x[a-f0-9]{64}$/i.test(hash) || !/^0x[a-f0-9]{40}$/i.test(owner) || input <= 0n || minimum <= 0n || feeCap <= 0n) {
         throw new Error("Invalid submitted treasury swap");
       }
+      if (deadline !== undefined && (!Number.isSafeInteger(deadline) || deadline <= 0)) throw new Error("Invalid treasury swap deadline");
       return atomic(() => {
-        if (pendingSwapFor.get(owner.toLowerCase())) return false;
+        const address = owner.toLowerCase();
+        if (pendingSwapFor.get(address) || (!advice && (openAdviceForOwner.get(address) || unresolvedAdviceForOwner.get(address)))) return false;
+        const run = advice && openAdviceRun.get(advice.epoch);
+        const batch = advice && adviceSnapshot(advice.epoch);
+        if (advice && (!run || run.owner !== address || batch?.rows.length !== 2 ||
+            batch.opinions.length !== 2 || batch.rows.some((row) => !row.consensus_timestamp))) return false;
         const saved = noteSwap.run(hash.toLowerCase(), owner, String(input), String(minimum), String(feeCap)).changes === 1;
-        if (saved && advice) {
-          const event = JSON.stringify({ event: "DECISION", ...advice.decision, epoch: advice.epoch, swap: hash });
+        if (saved && deadline !== undefined) prepareSwapDispatch.run(hash.toLowerCase(), deadline);
+        if (saved && advice && batch) {
+          const event = JSON.stringify({ event: "DECISION", ...advice.decision, epoch: advice.epoch, swap: hash,
+            opinions: batch.opinions, payments: batch.payments });
           if (Buffer.byteLength(event) > 950) throw new Error("Market event exceeds one HCS message");
           noteAdvice.run(hash.toLowerCase(), advice.epoch, event);
+          closeAdviceRun.run("swap prepared", null, advice.epoch);
         }
         return saved;
+      });
+    },
+    claimTreasurySwapDispatch(hash: string, now = new Date()) {
+      const seconds = Math.floor(now.getTime() / 1000);
+      return claimSwapDispatch.run(seconds, hash.toLowerCase(), seconds).changes === 1;
+    },
+    expireUnsentTreasurySwaps(now = new Date()) {
+      const seconds = Math.floor(now.getTime() / 1000);
+      return atomic(() => {
+        const expired = expireSwapDispatches.all(seconds, seconds);
+        for (const { hash } of expired) {
+          const advice = getAdvice.get(hash as string);
+          if (!advice) continue;
+          const decision = JSON.parse(advice.decision as string);
+          const timestamp = `${seconds}.${String(now.getTime() % 1000).padStart(3, "0")}000000`;
+          enqueueMarketEvent(`decision:${advice.epoch}`, timestamp, {
+            ...decision, swap: null, guard: "Prepared swap expired before relay",
+          }, decision.payments ?? []);
+        }
+        return expired.length;
       });
     },
     hasPendingTreasurySwap(owner: string) {
@@ -658,8 +896,8 @@ export function openLedger(path: string, team: ReadonlySet<string>, independent:
         const advice = getAdvice.get(hash);
         if (advice) {
           const attempted = JSON.parse(advice.decision as string);
-          saveMarketEvent.run(`decision:${advice.epoch}`, failure.consensusTimestamp,
-            JSON.stringify({ ...attempted, guard: "swap failed", result: failure.result }));
+          enqueueMarketEvent(`decision:${advice.epoch}`, failure.consensusTimestamp,
+            { ...attempted, guard: "swap failed", result: failure.result }, attempted.payments ?? []);
         }
         return true;
       });
@@ -681,7 +919,10 @@ export function openLedger(path: string, team: ReadonlySet<string>, independent:
         const verified = verifySwap.run(normalizeTransactionId(settlement.transaction), settlement.consensusTimestamp,
           JSON.stringify(settlement), hash).changes === 1;
         const advice = getAdvice.get(hash);
-        if (verified && advice) saveMarketEvent.run(`decision:${advice.epoch}`, settlement.consensusTimestamp, advice.decision as string);
+        if (verified && advice) {
+          const event = JSON.parse(advice.decision as string);
+          enqueueMarketEvent(`decision:${advice.epoch}`, settlement.consensusTimestamp, event, event.payments ?? []);
+        }
         return verified;
       });
     },
@@ -705,15 +946,20 @@ export function openLedger(path: string, team: ReadonlySet<string>, independent:
     },
     recordMarketEvent(id: string, observedAt: string, event: { event: "PRICE" | "DECISION" } & Record<string, unknown>,
       payments: ReadonlyArray<string> = []) {
-      const evidence = JSON.stringify(event);
-      if (Buffer.byteLength(evidence) > 950) throw new Error("Market event exceeds one HCS message");
-      return atomic(() => {
-        if (!saveMarketEvent.run(id, observedAt, evidence).changes) return false;
-        for (const transaction of new Set(payments.map(normalizeTransactionId))) {
-          if (!getOne.get(transaction)) throw new Error("The audit event references an unknown payment");
-          linkMarketPayment.run(id, transaction);
-        }
-        return true;
+      return atomic(() => enqueueMarketEvent(id, observedAt, event, payments));
+    },
+    publishedTreasuryDecisions(topic: string): TreasuryAuditDecision[] {
+      return publishedDecisions.all(topic).map((row) => {
+        const event = JSON.parse(row.evidence as string);
+        const swap = typeof row.swap_evidence === "string" ? JSON.parse(row.swap_evidence) as TreasurySettlement : null;
+        const swapHash = /^0x[0-9a-f]{64}$/i.test(event.swap ?? "") ? event.swap as string : null;
+        const payments = verifiedMarketPayments.all(row.tx as string).map((payment) => ({
+          transaction: payment.tx as string, recipient: payment.recipient as string, amountTinybar: payment.tinybar as string,
+        }));
+        return {
+          epoch: event.epoch, guard: event.guard, action: swap ? "swap" : swapHash ? "failed" : "abstained",
+          swapHash, swap, payments, publication: { topic, sequence: row.sequence as string },
+        };
       });
     },
     recordForecast(account: string, forecast: Forecast, transaction: string) {

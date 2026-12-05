@@ -33,12 +33,12 @@ export function readBirthEvidence(record: unknown, birth: Pick<FleetBirth, "pare
 }
 
 export function readBootstrapEvidence(
-  record: { transactions?: unknown[] }, account: { account?: string; created_timestamp?: string; deleted?: boolean },
+  record: { transactions?: unknown[] }, account: { account?: string; created_timestamp?: string },
   input: Omit<FleetBootstrap, "consensusTimestamp" | "feeTinybar">,
 ): FleetBootstrap | undefined {
   const proof = readBirthEvidence(record, { ...input, parent: input.payer });
   if (!proof || proof.account !== input.account || account.account !== input.account ||
-      account.created_timestamp !== proof.timestamp || account.deleted !== false || input.payer === input.account) return;
+      account.created_timestamp !== proof.timestamp || input.payer === input.account) return;
   const item = record.transactions?.find((item): item is {
     consensus_timestamp: string; transaction_id: string; charged_tx_fee: number;
     transfers: { account: string; amount: number; is_approval: boolean }[];

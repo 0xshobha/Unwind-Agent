@@ -1,5 +1,6 @@
 import { once } from "node:events";
 import { readFile, realpath, readdir, stat, writeFile } from "node:fs/promises";
+import { createServer, type Server } from "node:http";
 import { isAbsolute, join, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { PrivateKey } from "@hiero-ledger/sdk";
@@ -84,6 +85,7 @@ async function run() {
   if (!Number.isInteger(quantPort) || quantPort < 1024 || quantPort >= 65535) throw new Error("Choose a rehearsal port from 1024 to 65534");
   const forgePort = quantPort + 1;
   const url = (port: number) => `http://127.0.0.1:${port}`;
+  const loopbackOrigin = new URL(url(quantPort));
   const cap = 1_000_000n;
   const additions = hosted ? additionalQuants(process.env.CLADE_ADDITIONAL_QUANTS, new Set([payer, quant.id, forge.id])) : [];
   const additionalApps = new Map<string, Awaited<ReturnType<typeof createCladeService>>["app"]>();
@@ -111,19 +113,36 @@ async function run() {
   };
 
   const close: Array<() => Promise<void>> = [];
+  const marketLedgerPath = join(directory, "treasury.sqlite");
+  const auditTopic = hosted ? process.env.CLADE_TREASURY_AUDIT_TOPIC : undefined;
+  if (auditTopic && (!isEntityId(auditTopic) || auditTopic === "0.0.0")) throw new Error("Set a Hedera testnet audit topic");
+  const auditLedger = auditTopic ? openLedger(marketLedgerPath, new Set(), new Set()) : undefined;
+  if (auditLedger) close.push(async () => auditLedger.close());
+  const treasuryAudit = auditTopic && auditLedger ? () => auditLedger.publishedTreasuryDecisions(auditTopic) : undefined;
   const reconcile: Array<() => Promise<void>> = [];
   const fleetLedgers: LedgerEntries[] = [];
+  let frontDoor: Server | undefined;
+  let shuttingDown = false;
+  function drain(server: Server) {
+    return server.listening ? new Promise<void>((resolve) => server.close(() => resolve())) : Promise.resolve();
+  }
   async function serve(port: number, options: NodeJS.ProcessEnv, host = "127.0.0.1", primary = false) {
-    const service = await createCladeService({ ...shared, ...options }, primary ? { additionalQuants: additionalApps, fleetLedgers } : {});
-    const server = service.app.listen(port, host);
-    close.push(async () => {
-      try {
-        if (server.listening) await new Promise<void>((resolve) => server.close(() => resolve()));
-      } finally {
-        service.close();
-      }
+    const service = await createCladeService({ ...shared, ...options }, {
+      loopbackOrigin, ...(primary ? { additionalQuants: additionalApps, fleetLedgers, treasuryAudit } : {}),
     });
-    await once(server, "listening");
+    const server = createServer((request, response) => {
+      if (!primary || !shuttingDown) {
+        service.app(request, response);
+        return;
+      }
+      response.writeHead(503, { Connection: "close", "Retry-After": "5" });
+      response.end();
+    });
+    if (primary) frontDoor = server;
+    close.push(async () => {
+      try { await drain(server); } finally { service.close(); }
+    });
+    await once(server.listen(port, host), "listening");
     reconcile.push(service.reconcile);
     return service;
   }
@@ -161,7 +180,7 @@ async function run() {
         ...shared, ...quantOptions,
         CLADE_QUANT_LABEL: agent.label, CLADE_PAY_TO: agent.account, CLADE_PRICE_TINYBAR: agent.priceTinybar,
         CLADE_QUANT_PRIVATE_KEY: agentKey.toStringDer(), CLADE_LEDGER_PATH: join(directory, `${agent.label}.sqlite`),
-      });
+      }, { loopbackOrigin });
       additionalApps.set(agent.label, service.app);
       fleetLedgers.push(service.ledgerEntries);
       close.push(async () => service.close());
@@ -184,9 +203,8 @@ async function run() {
           max: "20000000", ledger: `${label}.sqlite`, inferenceCapTinybar: String(cap),
         })),
       ]), { mode: 0o600 });
-      const marketLedger = join(directory, "treasury.sqlite");
       stopWorker = startEpochWorker(roster, shared.CLADE_SELECTOR_PATH, {
-        ...process.env, ...shared, CLADE_LEDGER_PATH: marketLedger, CLADE_MARKET_LEDGER_PATH: marketLedger,
+        ...process.env, ...shared, CLADE_LEDGER_PATH: marketLedgerPath, CLADE_MARKET_LEDGER_PATH: marketLedgerPath,
       }, quantService.spendingAllowed);
     }
     let reconciliation: Promise<void[]> | undefined;
@@ -198,12 +216,17 @@ async function run() {
     console.log(JSON.stringify({ network: "hedera:testnet", quant: url(quantPort), forge: url(forgePort), maxDailyInferenceCalls: Number(calls) }));
     try {
       await new Promise<void>((resolve) => {
-        process.once("SIGINT", () => resolve());
-        process.once("SIGTERM", () => resolve());
+        const shutdown = () => {
+          shuttingDown = true;
+          resolve();
+        };
+        process.on("SIGINT", shutdown);
+        process.on("SIGTERM", shutdown);
       });
     } finally {
       clearInterval(timer);
-      await Promise.all([reconciliation, stopWorker?.()]);
+      // Quant's in-flight requests still need the private Forge listener and the open ledgers.
+      await Promise.all([frontDoor && drain(frontDoor), reconciliation, stopWorker?.()]);
     }
   } finally {
     for (const stop of close.reverse()) await stop();

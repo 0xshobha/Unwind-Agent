@@ -1,11 +1,15 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { decodePaymentSignatureHeader, encodePaymentRequiredHeader, encodePaymentResponseHeader } from "@x402/core/http";
+import { proto } from "@hiero-ledger/proto";
+import { PrivateKey, Transaction } from "@hiero-ledger/sdk";
 import { decodeFunctionData, parseAbi } from "viem";
 import { packetToBytes } from "viem/ens";
 import { ensPriceCall, ensPriceEpoch } from "../src/ens-price.ts";
 import { epochSeconds } from "../src/selector.ts";
 import { exceedsCombinedTreasuryBudget, guardAdviceBudget } from "../src/treasury-policy.ts";
-import { adviceVote, chooseAdvisers } from "../src/treasury-advice.ts";
+import { adviceVote, chooseAdvisers, purchaseAdvice } from "../src/treasury-advice.ts";
+import { marketSource } from "../src/forecast.ts";
 
 test("ENS pricing changes only the selector price key on a direct Clade subname", () => {
   const resolver = "0x1111111111111111111111111111111111111111";
@@ -57,4 +61,66 @@ test("the treasury reserves room for both advice payments under the swap spendin
   assert.throws(() => guardAdviceBudget(1500n, 500n, 41n, 40n, 10n), /10% spending limit/);
   assert.equal(exceedsCombinedTreasuryBudget(1500n, 500n, 40n, 45n, 16n), true);
   assert.equal(exceedsCombinedTreasuryBudget(1500n, 500n, 40n, 44n, 16n), false);
+});
+
+test("treasury pause is checked at the signed x402 relay boundary", async () => {
+  const adviser = { account: "0.0.15", endpoint: new URL("https://clade.example/a/quant/decide"), skill: 0.7 };
+  const treasury = "0.0.20";
+  const tokenId = "0.0.1183558";
+  const feePayer = "0.0.3";
+  const key = PrivateKey.generateECDSA();
+  let signedRequests = 0;
+  let beforeRelayCalls = 0;
+  let allowed = false;
+  let recorded = 0;
+  let intents = 0;
+  const get: typeof fetch = async (input) => {
+    assert.ok(input instanceof Request);
+    const signature = input.headers.get("payment-signature");
+    if (!signature) return new Response(null, { status: 402, headers: {
+      "Payment-Required": encodePaymentRequiredHeader({
+        x402Version: 2, resource: { url: adviser.endpoint.href },
+        accepts: [{ scheme: "exact", network: "hedera:testnet", asset: "0.0.0", payTo: adviser.account,
+          amount: "4500000", maxTimeoutSeconds: 60, extra: { feePayer } }],
+      }),
+    } });
+    signedRequests++;
+    const payload = decodePaymentSignatureHeader(signature);
+    const signed = Buffer.from(payload.payload.transaction as string, "base64");
+    assert.ok(proto.TransactionList.decode(signed).transactionList.length);
+    const hederaTransaction = Transaction.fromBytes(signed);
+    assert.ok(key.publicKey.verifyTransaction(hederaTransaction));
+    const baselineAt = Math.floor(Date.now() / 3600000) * 3600;
+    return Response.json({ report: { tokenId }, assessment: { signal: "REVIEW", rationale: "Fixture" },
+      forecast: { baselineAt, baselineUsd: 0.04452, targetAt: baselineAt + 7200, probabilityUp: 0.61, source: marketSource },
+    }, { headers: {
+      "Payment-Response": encodePaymentResponseHeader({
+        success: true, transaction: hederaTransaction.transactionId!.toString(), network: "hedera:testnet", payer: treasury,
+      }),
+    } });
+  };
+  const purchase = () => purchaseAdvice(adviser, treasury, key.toStringDer(), 5_000_000n, tokenId, () => { recorded++; }, {
+    async allowSpending() {
+      beforeRelayCalls++;
+      if (!allowed) throw new Error("Treasury spending is paused on HCS");
+    },
+    noteRelay(relay) {
+      assert.equal(relay.kind, "cost");
+      assert.equal(relay.amountTinybar, "4500000");
+      assert.equal(relay.to, adviser.account);
+      intents++;
+    },
+    fetch: get,
+  });
+  await assert.rejects(purchase(), /Treasury spending is paused/);
+  assert.equal(beforeRelayCalls, 1);
+  assert.equal(signedRequests, 0);
+  assert.equal(recorded, 0);
+  assert.equal(intents, 0);
+  allowed = true;
+  assert.equal((await purchase()).probabilityUp, 0.61);
+  assert.equal(beforeRelayCalls, 2);
+  assert.equal(signedRequests, 1);
+  assert.equal(recorded, 1);
+  assert.equal(intents, 1);
 });

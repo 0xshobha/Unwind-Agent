@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 import type { ControlStatus } from "../../../../src/control-topic";
-import type { FleetPublication, FleetSnapshot, LedgerSnapshot } from "../../../../src/contracts";
+import type { FleetPublication, FleetSnapshot, LedgerSnapshot, TreasuryAuditDecision } from "../../../../src/contracts";
 import type { GradedForecast } from "../../../../src/forecast";
 import { hbar, request } from "./api";
 
@@ -12,7 +12,7 @@ type Result = {
 };
 type TrackedReceipt = { transaction: string; consensusTimestamp: string | null };
 
-function GenealogyMessage({ publication }: { publication: FleetPublication | null }) {
+function HcsMessage({ publication }: { publication: FleetPublication | null }) {
   if (!publication) return "Awaiting publication";
   const { topic, sequence } = publication;
   return <a href={`https://testnet.mirrornode.hedera.com/api/v1/topics/${encodeURIComponent(topic)}/messages/${encodeURIComponent(sequence)}`}
@@ -48,6 +48,9 @@ export function AgentBooks({ transaction }: { transaction?: string }) {
   const [loading, setLoading] = useState(true);
   const [control, setControl] = useState<ControlStatus | null>(null);
   const [trackedReceipt, setTrackedReceipt] = useState<TrackedReceipt | null>(null);
+  const [treasury, setTreasury] = useState<TreasuryAuditDecision[] | null>();
+  const [treasuryLoading, setTreasuryLoading] = useState(true);
+  const [treasuryGeneration, setTreasuryGeneration] = useState(0);
   const tracked = trackedReceipt?.transaction === transaction ? trackedReceipt :
     result?.ledger?.entries.find((entry) => entry.transaction === transaction);
 
@@ -66,6 +69,16 @@ export function AgentBooks({ transaction }: { transaction?: string }) {
     });
     return () => { cancelled = true; };
   }, [generation]);
+
+  useEffect(() => {
+    let cancelled = false;
+    void request<TreasuryAuditDecision[] | null>("/api/treasury/audit").catch(() => undefined).then((data) => {
+      if (cancelled) return;
+      setTreasury(data);
+      setTreasuryLoading(false);
+    });
+    return () => { cancelled = true; };
+  }, [treasuryGeneration]);
 
   useEffect(() => {
     if (!transaction) return;
@@ -238,7 +251,7 @@ export function AgentBooks({ transaction }: { transaction?: string }) {
                 <tr key={epoch.epoch}>
                   <td><a href={`/api/fleet/epochs/${epoch.epoch}`}>{epoch.epoch}</a></td>
                   <td>{epoch.accounts.map((agent) => `${agent.label} · ${agent.action === "pause" ? "Pause" : "Continue"}`).join(", ")}</td>
-                  <td><GenealogyMessage publication={receipt} /></td>
+                  <td><HcsMessage publication={receipt} /></td>
                 </tr>
               ))}</tbody>
             </table>
@@ -258,7 +271,7 @@ export function AgentBooks({ transaction }: { transaction?: string }) {
                     <a href={`https://hashscan.io/testnet/transaction/${encodeURIComponent(birth.consensusTimestamp)}`}
                       target="_blank" rel="noopener noreferrer">{birth.account}</a>
                   ) : "Pending Mirror Node"}</td>
-                  <td>{birth.account ? <GenealogyMessage publication={birth.publication} /> : "After confirmation"}</td>
+                  <td>{birth.account ? <HcsMessage publication={birth.publication} /> : "After confirmation"}</td>
                 </tr>
               ))}</tbody>
             </table>
@@ -276,7 +289,7 @@ export function AgentBooks({ transaction }: { transaction?: string }) {
                   <td>{hbar(item.seedTinybar)}</td>
                   <td><a href={`https://hashscan.io/testnet/transaction/${encodeURIComponent(item.consensusTimestamp)}`}
                     target="_blank" rel="noopener noreferrer">{item.account}</a></td>
-                  <td><GenealogyMessage publication={item.publication} /></td>
+                  <td><HcsMessage publication={item.publication} /></td>
                 </tr>
               ))}</tbody>
             </table>
@@ -295,7 +308,52 @@ export function AgentBooks({ transaction }: { transaction?: string }) {
                   <td>{hbar(retirement.sweptTinybar)}</td>
                   <td><a href={`https://hashscan.io/testnet/transaction/${encodeURIComponent(retirement.consensusTimestamp)}`}
                     target="_blank" rel="noopener noreferrer">{retirement.transaction}</a></td>
-                  <td><GenealogyMessage publication={retirement.publication} /></td>
+                  <td><HcsMessage publication={retirement.publication} /></td>
+                </tr>
+              ))}</tbody>
+            </table>
+          </div>
+        )}
+      </section>
+      <section id="treasury" className="panel" aria-labelledby="treasury-title" aria-busy={treasuryLoading}>
+        <div className="section-heading">
+          <h2 id="treasury-title">Treasury audit</h2>
+          <button type="button" disabled={treasuryLoading} onClick={() => {
+            setTreasuryLoading(true);
+            setTreasuryGeneration((current) => current + 1);
+          }}>Refresh treasury</button>
+        </div>
+        {treasuryLoading ? <p role="status">Loading treasury decisions…</p> : treasury === undefined ? (
+          <p role="status">Could not load treasury decisions. Refresh to retry.</p>
+        ) : treasury === null ? <p>The treasury audit topic is not configured.</p> : !treasury.length ? (
+          <p>No treasury decisions published yet.</p>
+        ) : (
+          <div className="scroll" role="region" aria-labelledby="treasury-title" tabIndex={0}>
+            <table>
+              <thead><tr><th scope="col">Epoch</th><th scope="col">Outcome</th><th scope="col">Advice payments</th><th scope="col">HCS</th></tr></thead>
+              <tbody>{treasury.map((decision) => (
+                <tr key={decision.epoch}>
+                  <td>{decision.epoch}</td>
+                  <td>
+                    {decision.swap ? (
+                      <a href={`https://hashscan.io/testnet/transaction/${encodeURIComponent(decision.swap.consensusTimestamp)}`}
+                        target="_blank" rel="noopener noreferrer">Verified swap · {hbar(decision.swap.inputTinybar)}</a>
+                    ) : decision.swapHash ? (
+                      <a href={`https://hashscan.io/testnet/transaction/${encodeURIComponent(decision.swapHash)}`}
+                        target="_blank" rel="noopener noreferrer">Failed swap</a>
+                    ) : `Abstained · ${decision.guard}`}
+                  </td>
+                  <td>{decision.payments.length ? (
+                    <ul className="evidence" aria-label="Verified advice payments">
+                      {decision.payments.map((payment) => (
+                        <li key={payment.transaction}>
+                          <a href={`https://testnet.mirrornode.hedera.com/api/v1/transactions/${encodeURIComponent(payment.transaction)}`}
+                            target="_blank" rel="noopener noreferrer">{payment.recipient} · {hbar(payment.amountTinybar)}</a>
+                        </li>
+                      ))}
+                    </ul>
+                  ) : "None"}</td>
+                  <td><HcsMessage publication={decision.publication} /></td>
                 </tr>
               ))}</tbody>
             </table>

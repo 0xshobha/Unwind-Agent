@@ -11,7 +11,7 @@ import { createPaidFetch, PaidRequestError } from "./buyer.ts";
 import { createControlTopic } from "./control-topic.ts";
 import { ledgerCsv } from "./ledger-csv.ts";
 import { hbarCloses, makeForecast, marketSource, type Forecast } from "./forecast.ts";
-import type { FleetSnapshot } from "./contracts.ts";
+import type { FleetSnapshot, TreasuryAuditDecision } from "./contracts.ts";
 import { createInference, factsFromReport, parseFacts, parseSignal } from "./inference.ts";
 import { normalizeTransactionId, openLedger, parseAccountList, summarizeLedgers, type LedgerEntries } from "./ledger.ts";
 import { inferencePriceFloor } from "./selector.ts";
@@ -37,11 +37,14 @@ export async function createCladeService(env: NodeJS.ProcessEnv, dependencies: {
   marketFetch?: typeof fetch;
   additionalQuants?: ReadonlyMap<string, express.Express>;
   fleetLedgers?: readonly LedgerEntries[];
+  loopbackOrigin?: URL;
+  treasuryAudit?: () => TreasuryAuditDecision[];
 } = {}) {
   const publicOrigin = env.CLADE_PUBLIC_ORIGIN ? new URL(env.CLADE_PUBLIC_ORIGIN) : undefined;
   if (publicOrigin && (publicOrigin.protocol !== "https:" || publicOrigin.href !== `${publicOrigin.origin}/`)) {
     throw new Error("CLADE_PUBLIC_ORIGIN must be a bare HTTPS origin");
   }
+  const paymentOrigin = publicOrigin ?? dependencies.loopbackOrigin;
   const publicForge = env.CLADE_FORGE_PUBLIC === "1";
   const payTo = env.CLADE_PAY_TO;
   const priceTinybar = env.CLADE_PRICE_TINYBAR ?? "5000000";
@@ -201,6 +204,10 @@ export async function createCladeService(env: NodeJS.ProcessEnv, dependencies: {
     response.json(snapshot());
   });
 
+  app.get("/api/treasury/audit", (_request, response) => {
+    response.set("Cache-Control", "no-store").json(dependencies.treasuryAudit?.() ?? null);
+  });
+
   app.get("/api/ledger/settlements/:transaction", (request, response) => {
     response.set("Cache-Control", "no-store");
     let receipt;
@@ -208,7 +215,11 @@ export async function createCladeService(env: NodeJS.ProcessEnv, dependencies: {
       response.status(400).json({ error: "Enter a Hedera testnet transaction ID" });
       return;
     }
-    response.json(receipt ? { transaction: receipt.transaction, consensusTimestamp: receipt.consensusTimestamp } : null);
+    response.json(receipt ? {
+      transaction: receipt.transaction, consensusTimestamp: receipt.consensusTimestamp,
+      ...(receipt.consensusTimestamp && publicOrigin &&
+        ledger.hasSettledWalletReport(receipt.transaction, publicOrigin.origin) ? { walletReport: true } : {}),
+    } : null);
   });
 
   app.get("/api/ledger.csv", (_request, response) => {
@@ -409,8 +420,8 @@ export async function createCladeService(env: NodeJS.ProcessEnv, dependencies: {
     if (provider) routes[`POST ${forgeRoute}`] = { accepts, description: "Forge token-control inference", mimeType: "application/json" };
     if (forge) routes[`POST ${decisionRoute}`] = { accepts, description: "Quant assessment backed by paid Forge inference", mimeType: "application/json" };
     const httpServer = new x402HTTPResourceServer(server, routes);
-    if (publicOrigin) httpServer.onProtectedRequest(async (context) => {
-      const resource = new URL(publicOrigin);
+    if (paymentOrigin) httpServer.onProtectedRequest(async (context) => {
+      const resource = new URL(paymentOrigin);
       resource.pathname = context.path;
       context.adapter.getUrl = () => resource.href;
     });
@@ -425,7 +436,7 @@ export async function createCladeService(env: NodeJS.ProcessEnv, dependencies: {
       const { accepted, payload } = decodePaymentSignatureHeader(header);
       if (accepted.network === "hedera:testnet" && accepted.asset === "0.0.0") {
         const payment = walletRelay(payload.transaction, payTo, accepted.amount, accepted.extra?.feePayer);
-        if (payment) ledger.saveWalletReport(payment, receiptHash(session), report, receiptLifetimeMs);
+        if (payment) ledger.saveWalletReport(payment, receiptHash(session), report, receiptLifetimeMs, publicOrigin?.origin);
       }
     }
     response.set("Cache-Control", "no-store");

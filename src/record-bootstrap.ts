@@ -27,6 +27,7 @@ async function run() {
   }
   const transaction = normalizeTransactionId(transactionInput);
   const [record, accountRecord] = await Promise.all([read(`transactions/${transaction}`), read(`accounts/${account}`)]);
+  if (accountRecord?.deleted !== false) throw new Error("Use an active account for a new fleet addition");
   const proof = readBootstrapEvidence(record, accountRecord, { label, account, payer, transaction, seedTinybar });
   if (!proof) throw new Error("Mirror Node did not prove the exact team-funded account creation");
   const ledger = openLedger(selectorPath, team, new Set());

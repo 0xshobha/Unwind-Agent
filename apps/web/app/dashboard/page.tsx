@@ -19,6 +19,7 @@ export default function Dashboard() {
       <nav className="dashboard-nav" aria-label="Dashboard sections">
         <a href="#settlements">Settlements</a>
         <a href="#fleet">Fleet decisions</a>
+        <a href="#treasury">Treasury audit</a>
         <a href="#token-report">Token report</a>
       </nav>
       <DashboardWorkspace />

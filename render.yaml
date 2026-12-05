@@ -35,6 +35,10 @@ services:
         sync: false
       - key: CLADE_GENEALOGY_TOPIC
         sync: false
+      - key: CLADE_CONTROL_TOPIC
+        sync: false
+      - key: CLADE_CONTROL_OPERATOR
+        sync: false
       - key: CLADE_HCS_OPERATOR
         sync: false
       - key: CLADE_HCS_OPERATOR_KEY

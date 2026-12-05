@@ -1,8 +1,9 @@
-import { decodePaymentRequiredHeader } from "@x402/core/http";
 import { createPublicClient, decodeFunctionData, getAddress, http, parseAbi, parseEventLogs,
   type Address, type Transaction, type TransactionReceipt } from "viem";
 import { hederaTestnet } from "viem/chains";
 import { normalize } from "viem/ens";
+import { paidRequestForToken, readHostedHbarQuote } from "./buyer.ts";
+import { testnetMirror } from "./hedera-mirror.ts";
 import { isEntityId } from "./token-report.ts";
 
 export const identityRegistry = getAddress("0x8004a818bfb912233c491871b3d84c89a494bd9e");
@@ -82,13 +83,12 @@ export function registeredEndpoint(uri: string, expected?: URL, ensName?: string
 }
 
 export async function verifyIdentityQuote(endpoint: URL, owner: Address, get = fetch) {
-  const accountUrl = `https://testnet.mirrornode.hedera.com/api/v1/accounts/${owner}`;
-  const headers = { Accept: "application/json", "Content-Type": "application/json" };
-  const tokenId = "0.0.1183558";
-  const payload = endpoint.pathname === "/a/forge/assess" ? { tokenId, status: "active", restrictions: [], controls: [] } : { tokenId };
+  const accountUrl = `${testnetMirror}/accounts/${owner}`;
+  const request: typeof fetch = (url, init) => get(url, { ...init, redirect: "error" });
   const [mirror, quote] = await Promise.all([
-    get(accountUrl, { redirect: "error", signal: AbortSignal.timeout(5000) }),
-    get(endpoint, { method: "POST", headers, body: JSON.stringify(payload), redirect: "error", signal: AbortSignal.timeout(7000) }),
+    request(accountUrl, { signal: AbortSignal.timeout(5000) }),
+    paidRequestForToken(endpoint, "0.0.1183558", request)
+      .then((init) => request(endpoint, { ...init, signal: AbortSignal.timeout(7000) })),
   ]);
   if (!mirror.ok) throw new Error("Mirror Node could not verify the identity wallet's Hedera account");
   const account = await mirror.json();
@@ -96,13 +96,7 @@ export async function verifyIdentityQuote(endpoint: URL, owner: Address, get = f
       account.account === "0.0.0" || typeof account.evm_address !== "string" || getAddress(account.evm_address) !== owner) {
     throw new Error("Register the active Hedera account receiving x402 payments");
   }
-  const challenge = quote.headers.get("payment-required");
-  if (quote.status !== 402 || !challenge) throw new Error("The HTTPS endpoint did not advertise an x402 quote");
-  const offer = decodePaymentRequiredHeader(challenge);
-  const matching = offer.x402Version === 2 && offer.accepts.some((term) => term.scheme === "exact" &&
-    term.network === "hedera:testnet" && term.asset === "0.0.0" && term.payTo === account.account &&
-    /^[1-9]\d{0,17}$/.test(term.amount));
-  if (!matching) throw new Error("The HTTPS x402 payment recipient differs from the agent identity wallet");
+  readHostedHbarQuote(quote, endpoint, account.account);
   return account.account as string;
 }
 

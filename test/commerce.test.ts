@@ -49,7 +49,7 @@ test("x402 reports recognize each settlement once, including an interrupted faci
   const tokenId = "0.0.1234";
   const service = await createCladeService({
     CLADE_PAY_TO: to, CLADE_LEDGER_PATH: ":memory:", CLADE_INDEPENDENT_ACCOUNTS: from,
-    CLADE_WALLETCONNECT_PROJECT_ID: "a".repeat(32),
+    CLADE_WALLETCONNECT_PROJECT_ID: "a".repeat(32), CLADE_PUBLIC_ORIGIN: "https://clade.example",
   }, {
     facilitator,
     mirrorFetch: async (url) => {
@@ -193,7 +193,9 @@ test("x402 reports recognize each settlement once, including an interrupted faci
     recoveringTimestamp = `${Math.floor(Date.now() / 1000)}.123456789`;
     await service.reconcile();
     await service.reconcile();
-    assert.deepEqual(await (await fetch(recoveryUrl)).json(), { transaction: recoveringId, consensusTimestamp: recoveringTimestamp });
+    assert.deepEqual(await (await fetch(recoveryUrl)).json(), {
+      transaction: recoveringId, consensusTimestamp: recoveringTimestamp, walletReport: true,
+    });
     const recoveredLedger = await ledger();
     assert.equal(recoveredLedger.entries.length, 2);
     assert.equal(recoveredLedger.externalRevenueTinybar, String(amount * 2));

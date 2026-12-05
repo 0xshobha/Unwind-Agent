@@ -119,3 +119,13 @@ export type TreasurySwapFailure = {
   consensusTimestamp: string;
   result: string;
 };
+
+export type TreasuryAuditDecision = {
+  epoch: number;
+  guard: string;
+  action: "swap" | "failed" | "abstained";
+  swapHash: string | null;
+  swap: TreasurySettlement | null;
+  payments: { transaction: string; recipient: string; amountTinybar: string }[];
+  publication: FleetPublication;
+};

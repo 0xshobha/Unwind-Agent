@@ -40,23 +40,37 @@ test("an ERC-8004 send requires a live-style x402 testnet quote payable to the i
   const owner = "0x1111111111111111111111111111111111111111";
   const endpoint = new URL("https://clade.example/a/forge/assess");
   let target = account;
+  let resource = endpoint.href;
   const prepare = async (url: RequestInfo | URL, options?: RequestInit) => {
+    assert.equal(options?.redirect, "error");
     if (String(url) === endpoint.href) {
       assert.equal(options?.method, "POST");
-      assert.equal(options?.redirect, "error");
-      assert.equal(JSON.parse(options?.body as string).status, "active");
-      const quote = encodePaymentRequiredHeader({ x402Version: 2, accepts: [{
+      const facts = JSON.parse(options?.body as string);
+      assert.equal(facts.status, "active");
+      assert.deepEqual(facts.controls, ["Wipe tokens from individual accounts"]);
+      const quote = encodePaymentRequiredHeader({ x402Version: 2, resource: { url: resource }, accepts: [{
         scheme: "exact", network: "hedera:testnet", asset: "0.0.0", amount: "900000",
-        payTo: target, maxTimeoutSeconds: 120, extra: {},
+        payTo: target, maxTimeoutSeconds: 120, extra: { feePayer: "0.0.3" },
       }] });
       return new Response(null, { status: 402, headers: { "Payment-Required": quote } });
+    }
+    if (String(url) === "https://testnet.mirrornode.hedera.com/api/v1/tokens/0.0.1183558") {
+      return Response.json({
+        token_id: "0.0.1183558", name: "Fixture", symbol: "FIX", type: "FUNGIBLE_COMMON",
+        deleted: false, freeze_default: false, pause_status: "NOT_APPLICABLE",
+        admin_key: null, pause_key: null, freeze_key: null, kyc_key: null, wipe_key: { key: "fixture" },
+        supply_key: null, fee_schedule_key: null,
+      });
     }
     assert.equal(String(url), `https://testnet.mirrornode.hedera.com/api/v1/accounts/${owner}`);
     return Response.json({ account, evm_address: owner, deleted: false });
   };
   assert.equal(await verifyIdentityQuote(endpoint, owner, prepare), account);
   target = "0.0.9999";
-  await assert.rejects(verifyIdentityQuote(endpoint, owner, prepare), /recipient differs/);
+  await assert.rejects(verifyIdentityQuote(endpoint, owner, prepare), /exact resource and expected Hedera HBAR recipient/);
+  target = account;
+  resource = "https://elsewhere.example/a/forge/assess";
+  await assert.rejects(verifyIdentityQuote(endpoint, owner, prepare), /exact resource/);
 });
 
 
