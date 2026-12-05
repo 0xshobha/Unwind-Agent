@@ -19,7 +19,8 @@
     "identity:register": "node --experimental-strip-types src/register-identity.ts",
     "build:api": "tsc",
     "dev:web": "pnpm --filter @clade/web dev",
-    "governance:register": "node --experimental-strip-types src/governance.ts"
+    "governance:register": "node --experimental-strip-types src/governance.ts",
+    "treasury": "node --experimental-strip-types src/treasury.ts"
   },
   "dependencies": {
     "@bloxchain/contracts": "2.0.0",

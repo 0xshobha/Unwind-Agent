@@ -2,7 +2,7 @@
 
 ## Local build
 
-Clade uses Next.js App Router, React and TypeScript for the dashboard, and Express for x402, Hedera queries and the SQLite ledger. The production build serves both from the same origin. Token-control reports use live Hedera testnet Mirror Node data. Reports identify token controls such as pause, freeze, and supply keys and include the source URL. The architecture below describes the broader Clade proposal. Testnet provisioning for new fleet accounts, live name and account setup, treasury, and live governance verification are still pending.
+Clade uses Next.js App Router, React and TypeScript for the dashboard, and Express for x402, Hedera queries and the SQLite ledger. The production build serves both from the same origin. Token-control reports use live Hedera testnet Mirror Node data. Reports identify token controls such as pause, freeze, and supply keys and include the source URL. The architecture below describes the broader Clade proposal. Testnet provisioning for new fleet accounts, live name and account setup, a signed treasury swap, and live governance verification are still pending.
 
 Requires Node 22 and pnpm 10.34.5.
 
@@ -59,6 +59,10 @@ After setting the records, buy using `pnpm buy <agent-name.eth> <token-id>`. Pin
 ### Governed ENS births
 
 Use an official Sepolia Bloxchain BasicAccount clone with a configured requester role and the Clade UserRegistry as the only target allowed for `register(string,address,address,address,uint256,uint64)`. Set `CLADE_BLOX_ACCOUNT`, `CLADE_BLOX_REQUESTER`, `CLADE_BLOX_OPERATION_TYPE` and `CLADE_ENS_USER_REGISTRY`. Run `pnpm governance:register <agent-label> <owner-address> <resolver-address>` to validate the whitelist and simulate the time-locked registration request. `--send` uses the configured testnet requester key and returns the pending request ID. The configured Bloxchain approver can approve it after its release time. Record the actual outcome from the account before claiming a registered name. [Official Bloxchain SDK](https://github.com/PracticalParticle/Bloxchain-Protocol)
+
+### Treasury dry run and limits
+
+Run `pnpm treasury 100000000 --quote` for a live quote to swap 1 HBAR into SAUCE on the allowlisted Hedera testnet SaucerSwap V1 pool. Use `--simulate <treasury-address>` instead of `--quote` to check the actual account and transaction. Configure `CLADE_TREASURY_RESERVE_TINYBAR`, `CLADE_TREASURY_MAX_FEE_TINYBAR`, and `CLADE_TREASURY_MIN_SAUCE_ATOMIC`. The swap requires preserving the reserve, caps amount plus fees at 10% of free HBAR, limits price movement to 1%, and enforces the higher configured output floor. An explicit `--send` requires the simulation wallet's testnet key and is limited to three attempts per UTC day. [SaucerSwap testnet deployment references](https://github.com/hedera-dev/hak-saucerswap-plugin)
 
 ## Agentic Markets build plan
 
