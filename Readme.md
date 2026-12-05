@@ -1,5 +1,38 @@
 # Clade: AI agents that earn their keep, evolve, or die
 
+## Local build
+
+The current implementation serves Hedera testnet token-control reports using live Mirror Node data. Reports identify token controls such as pause, freeze, and supply keys and include the source URL. The architecture below describes the broader Clade proposal. Its dashboard, account fleet, paid inference, ledger, selector, treasury, ENS, and governance are still planned.
+
+Requires Node 22 and pnpm 10.34.5.
+
+```bash
+pnpm install --frozen-lockfile
+pnpm build
+pnpm test
+pnpm start
+```
+
+```bash
+curl -fsS http://127.0.0.1:4021/health
+curl -fsS http://127.0.0.1:4021/a/quant/tokens/0.0.1183558
+```
+
+The server binds to loopback by default. Set `CLADE_PAY_TO` to your own Hedera testnet recipient account ID at startup to enable the x402 gate. The default quote is 0.05 HBAR (5,000,000 tinybars). Override it with `CLADE_PRICE_TINYBAR`. An unsigned request in paid mode returns HTTP 402 with a `PAYMENT-REQUIRED` header. A signed payment and settlement still need end-to-end verification. The server uses the Blocky402 testnet facilitator and requires no private key to issue quotes.
+
+## Agentic Markets build plan
+
+ETHGlobal lists the submission deadline as **December 6, 2026 at 17:00 UTC**. The Hacker Dashboard is the submission entry point. Target **Hedera Most Profitable Agent** first. The official track requires an agent with its own Hedera account, revenue from a counterparty other than the builder, a payment for one of the agent’s inputs, and a ledger with verifiable transactions. Keep the basis for the entry pool explicit. The upstream `a3533e4` baseline contained the project design only. Confirm when project-specific work began and record it along with any reused materials. [Event rules](https://ethglobal.com/events/agenticmarkets/info/details) · [Prize requirements](https://ethglobal.com/events/agenticmarkets/prizes)
+
+1. **Prove settlement.** Use a dedicated Clade testnet recipient and a separate funded testnet buyer. Confirm one signed x402 retry returns the report and that Mirror Node agrees on payment asset, amount and recipient. Save the transaction link. Treat this rehearsal as builder-funded if the team controls the buyer.
+2. **Prove the unit economics.** Have a separate team buy a report and have Clade pay for an actual input such as inference. Persist verified settlements once per transaction, including across retries. Classify builder wallets, genesis capital and internal transfers separately from counterparty revenue. Show both transactions and net operating margin in the demo. Publish the ledger to HCS if there is time.
+3. **Show one adaptation.** Use the verified books to drive a deterministic price change or pause an unprofitable agent. Make the inputs, policy decision and result visible. Add a second agent or lifecycle action only after the paid loop works.
+4. **Package the evidence.** Record a 2–4 minute demo showing buyer payment, delivery, input cost and the agent’s decision. Document setup, ownership of demo wallets, transaction links, reused work, AI assistance and each team member’s contribution. ENSv2, Bloxchain and the treasury swap need their own verified demos before they are entered for prizes.
+
+AI assistance was used for the initial local TypeScript server, token report, tests, package setup and this plan. The existing Clade proposal remains below as design context.
+
+## Clade proposal
+
 > A self-funding fleet of AI agents on Hedera. Each agent is a tiny business with its own account. It sells DeFi decisions or inference over **x402**, pays for its own inference on-chain, and publishes its books to **HCS**. Every epoch, unprofitable agents are shut down and pruned from our **ENSv2** namespace, and the most profitable agent pays for a mutated child out of its own earnings. A Treasurer agent manages retained earnings on **SaucerSwap** inside hard guardrails, and the namespace itself is governed by a **Bloxchain** account.
 
 Built for **ETHGlobal Agentic Markets** (Start Fresh pool).
@@ -227,7 +260,9 @@ Your payment shows up on our dashboard as outside revenue.
 
 ---
 
-## Run it yourself
+## Planned full-system setup
+
+The following commands describe the intended full build. Use the local build instructions above for the current checkout.
 
 ```bash
 git clone <REPO_URL> && cd clade
