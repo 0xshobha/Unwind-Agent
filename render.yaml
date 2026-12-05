@@ -1,0 +1,45 @@
+services:
+  - type: web
+    name: clade
+    runtime: node
+    plan: starter
+    buildCommand: corepack enable && pnpm install --frozen-lockfile && pnpm build
+    startCommand: node dist/rehearsal.js --hosted
+    healthCheckPath: /health
+    disk:
+      name: clade-data
+      mountPath: /var/data
+      sizeGB: 1
+    envVars:
+      - key: NODE_VERSION
+        value: 22.22.0
+      - key: CLADE_DATA_DIR
+        value: /var/data
+      - key: CLADE_QUANT_ACCOUNT
+        sync: false
+      - key: CLADE_QUANT_PRIVATE_KEY
+        sync: false
+      - key: CLADE_FORGE_ACCOUNT
+        sync: false
+      - key: CLADE_LLM_ENDPOINT
+        sync: false
+      - key: CLADE_LLM_MODEL
+        sync: false
+      - key: CLADE_LLM_API_KEY
+        sync: false
+      - key: CLADE_HBAR_FORECAST
+        value: "1"
+      - key: CLADE_LLM_DAILY_CALL_LIMIT
+        value: "3"
+      - key: CLADE_HCS_TOPIC
+        sync: false
+      - key: CLADE_GENEALOGY_TOPIC
+        sync: false
+      - key: CLADE_HCS_OPERATOR
+        sync: false
+      - key: CLADE_HCS_OPERATOR_KEY
+        sync: false
+      - key: CLADE_HCS_MAX_FEE_TINYBAR
+        value: "1000000"
+      - key: CLADE_WALLETCONNECT_PROJECT_ID
+        sync: false
