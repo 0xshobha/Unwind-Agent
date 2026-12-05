@@ -183,6 +183,18 @@ export function openLedger(path: string, team: ReadonlySet<string>, independent:
       consensus_timestamp TEXT NOT NULL,
       evidence TEXT NOT NULL
     ) STRICT;
+    CREATE TABLE IF NOT EXISTS ens_price_attempts (
+      label TEXT NOT NULL,
+      epoch INTEGER NOT NULL,
+      hash TEXT NOT NULL UNIQUE,
+      resolver TEXT NOT NULL,
+      delegate TEXT NOT NULL,
+      signed TEXT NOT NULL,
+      outcome TEXT,
+      PRIMARY KEY (label, epoch)
+    ) STRICT;
+    CREATE UNIQUE INDEX IF NOT EXISTS ens_price_pending_label ON ens_price_attempts(label) WHERE outcome IS NULL;
+    CREATE UNIQUE INDEX IF NOT EXISTS ens_price_pending_delegate ON ens_price_attempts(delegate) WHERE outcome IS NULL;
     CREATE TABLE IF NOT EXISTS market_event_payments (
       market TEXT NOT NULL REFERENCES market_events(tx),
       settlement TEXT NOT NULL REFERENCES settlements(tx),
@@ -435,7 +447,23 @@ export function openLedger(path: string, team: ReadonlySet<string>, independent:
   const verifySwap = db.prepare(`UPDATE treasury_swaps SET tx = ?, consensus_timestamp = ?, evidence = ?
     WHERE hash = ? AND ${unresolvedSwap}`);
 
+  const ensPrices = db.prepare("SELECT label, epoch, hash, resolver, delegate, signed FROM ens_price_attempts WHERE outcome IS NULL");
+  const saveEnsPrice = db.prepare(`INSERT INTO ens_price_attempts (label, epoch, hash, resolver, delegate, signed)
+    VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`);
+  const finishEnsPrice = db.prepare("UPDATE ens_price_attempts SET outcome = ?, signed = '' WHERE hash = ? AND outcome IS NULL");
   return {
+    pendingEnsPrices() {
+      return ensPrices.all().map((row) => ({
+        label: row.label as string, epoch: row.epoch as number, hash: row.hash as `0x${string}`,
+        resolver: row.resolver as `0x${string}`, delegate: row.delegate as `0x${string}`, signed: row.signed as `0x${string}`,
+      }));
+    },
+    prepareEnsPrice(tryPrice: { label: string; epoch: number; hash: string; resolver: string; delegate: string; signed: string }) {
+      return saveEnsPrice.run(tryPrice.label, tryPrice.epoch, tryPrice.hash, tryPrice.resolver, tryPrice.delegate, tryPrice.signed).changes === 1;
+    },
+    finishEnsPrice(hash: string, outcome: "verified" | "reverted" | "late" | "replaced") {
+      return finishEnsPrice.run(outcome, hash).changes === 1;
+    },
     noteTreasurySwap(hash: string, owner: string, input: bigint, minimum: bigint, feeCap: bigint, advice?: { epoch: number; decision: Record<string, unknown> }) {
       if (!/^0x[a-f0-9]{64}$/i.test(hash) || !/^0x[a-f0-9]{40}$/i.test(owner) || input <= 0n || minimum <= 0n || feeCap <= 0n) {
         throw new Error("Invalid submitted treasury swap");

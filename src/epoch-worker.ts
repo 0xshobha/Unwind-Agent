@@ -59,6 +59,11 @@ export function startEpochWorker(fleet: string, selectorPath: string, environmen
   function tick() {
     running ??= runEpochCycle(state, fleet, environment, command, new Date(), spendingAllowed)
       .catch((error: unknown) => logFailure("epoch cycle", error))
+      .then(async () => {
+        if (!environment.CLADE_ENS_PRICE_DELEGATES) return;
+        await command("./ens-price.js", spendingAllowed?.() === false ? ["--auto", "--observe"] : ["--auto"]);
+      })
+      .catch((error: unknown) => logFailure("ENS pricing", error))
       .then(publishTreasuryAudit)
       .catch((error: unknown) => logFailure("treasury audit", error))
       .finally(() => { running = undefined; });

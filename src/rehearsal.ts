@@ -7,6 +7,7 @@ import { createCladeService } from "./app.ts";
 import { additionalQuants } from "./fleet-config.ts";
 import { openLedger, parseAccountList, type LedgerEntries } from "./ledger.ts";
 import { startEpochWorker } from "./epoch-worker.ts";
+import { ensPriceDelegates } from "./ens-price.ts";
 import { isEntityId } from "./token-report.ts";
 
 async function verifyQuantKey(id: string, key: PrivateKey) {
@@ -53,6 +54,14 @@ async function run() {
     await verifyQuantKey(quant.id, key);
     if (!process.env.CLADE_GENEALOGY_TOPIC || !process.env.CLADE_HCS_OPERATOR_KEY || !process.env.CLADE_HCS_MAX_FEE_TINYBAR) {
       throw new Error("Configure the genealogy topic, HCS signer and HCS fee cap");
+    }
+    if (process.env.CLADE_ENS_PRICE_DELEGATES) {
+      ensPriceDelegates(process.env.CLADE_ENS_PRICE_DELEGATES);
+      const fee = process.env.CLADE_ENS_PRICE_MAX_FEE_WEI ?? "";
+      if (!process.env.CLADE_ENS_ROOT || !process.env.CLADE_SEPOLIA_RPC ||
+          !process.env.CLADE_TREASURY_AUDIT_TOPIC || !/^[1-9]\d{0,17}$/.test(fee)) {
+        throw new Error("Configure the ENS namespace, Sepolia RPC, price fee cap and market audit topic");
+      }
     }
     const treasury = ["CLADE_TREASURY_AUTO_AMOUNT_TINYBAR", "CLADE_TREASURY_ADDRESS", "CLADE_TREASURY_PRIVATE_KEY",
       "CLADE_TREASURY_RESERVE_TINYBAR", "CLADE_TREASURY_MAX_FEE_TINYBAR", "CLADE_TREASURY_MIN_SAUCE_ATOMIC"];
@@ -175,8 +184,9 @@ async function run() {
           max: "20000000", ledger: `${label}.sqlite`, inferenceCapTinybar: String(cap),
         })),
       ]), { mode: 0o600 });
+      const marketLedger = join(directory, "treasury.sqlite");
       stopWorker = startEpochWorker(roster, shared.CLADE_SELECTOR_PATH, {
-        ...process.env, ...shared, CLADE_LEDGER_PATH: join(directory, "treasury.sqlite"),
+        ...process.env, ...shared, CLADE_LEDGER_PATH: marketLedger, CLADE_MARKET_LEDGER_PATH: marketLedger,
       }, quantService.spendingAllowed);
     }
     let reconciliation: Promise<void[]> | undefined;
