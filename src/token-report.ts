@@ -34,11 +34,14 @@ export async function getTokenReport(tokenId: string, get = fetch): Promise<Toke
   if (!isEntityId(tokenId)) throw new TokenReportError(400, "Enter a Hedera token ID such as 0.0.1234");
 
   const source = `${mirror}/tokens/${tokenId}`;
-  const response = await get(source, { signal: AbortSignal.timeout(5000) }).catch(() => {
-    throw new TokenReportError(502, "Hedera Mirror Node is unavailable");
-  });
-  if (response.status === 404) throw new TokenReportError(404, "Token was not found on Hedera testnet");
-  if (!response.ok) throw new TokenReportError(502, "Hedera Mirror Node is unavailable");
+  const fetchToken = (timeout: number) => get(source, { signal: AbortSignal.timeout(timeout) }).catch(() => undefined);
+  let response = await fetchToken(3500);
+  if (!response || response.status === 429 || response.status >= 500) {
+    await response?.body?.cancel().catch(() => undefined);
+    response = await fetchToken(5000);
+  }
+  if (response?.status === 404) throw new TokenReportError(404, "Token was not found on Hedera testnet");
+  if (!response?.ok) throw new TokenReportError(502, "Hedera Mirror Node is unavailable");
 
   const token: unknown = await response.json().catch(() => null);
   if (

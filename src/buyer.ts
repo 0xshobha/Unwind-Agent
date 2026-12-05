@@ -46,7 +46,7 @@ export function createPaidFetch(account: string, privateKey: string, recipient: 
     const response = await request(endpoint, {
       ...init,
       redirect: "error",
-      signal: init.signal ?? AbortSignal.timeout(25_000),
+      signal: init.signal ?? AbortSignal.timeout(45_000),
     });
     const header = response.headers.get("payment-response");
     const settlement = header ? decodePaymentResponseHeader(header) : undefined;

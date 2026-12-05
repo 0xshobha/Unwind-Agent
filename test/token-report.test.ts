@@ -47,3 +47,13 @@ test("surfaces missing tokens and refuses incomplete metadata", async () => {
     );
   }
 });
+
+test("transient Mirror Node failure is retried before returning a report", async () => {
+  let attempts = 0;
+  const report = await getTokenReport(token.token_id, async () => {
+    attempts++;
+    return attempts === 1 ? new Response(null, { status: 503 }) : Response.json(token);
+  });
+  assert.equal(attempts, 2);
+  assert.equal(report.tokenId, token.token_id);
+});
