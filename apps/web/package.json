@@ -3,8 +3,8 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "node init && next build",
-    "dev": "node init && next dev"
+    "build": "next build",
+    "dev": "next dev"
   },
   "dependencies": {
     "@hiero-ledger/proto": "2.32.0",
