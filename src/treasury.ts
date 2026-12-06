@@ -143,6 +143,9 @@ async function run() {
   const reserve = tinybars(process.env.CLADE_TREASURY_RESERVE_TINYBAR, "CLADE_TREASURY_RESERVE_TINYBAR");
   const fees = tinybars(process.env.CLADE_TREASURY_MAX_FEE_TINYBAR, "CLADE_TREASURY_MAX_FEE_TINYBAR");
   const minimumFloor = tinybars(process.env.CLADE_TREASURY_MIN_SAUCE_ATOMIC, "CLADE_TREASURY_MIN_SAUCE_ATOMIC");
+  // Hard ceiling on one swap, independent of the balance-based 10% rule.
+  const notionalCap = tinybars(process.env.CLADE_TREASURY_MAX_NOTIONAL_TINYBAR, "CLADE_TREASURY_MAX_NOTIONAL_TINYBAR");
+  if (amount > notionalCap) throw new Error(`Swap of ${amount} tinybar exceeds CLADE_TREASURY_MAX_NOTIONAL_TINYBAR (${notionalCap})`);
   const [balanceWei, block, gasPrice] = await Promise.all([
     client.getBalance({ address: owner }), client.getBlock(), client.getGasPrice(),
   ]);
@@ -164,6 +167,10 @@ async function run() {
     state: blocked ? "blocked" : "simulated" }, null, 2));
   if (blocked) throw new Error("The padded gas estimate exceeds the fee cap or the 10% spending limit");
   if (mode !== "--send") return;
+  // Dry run is the default: a real swap needs the operator to set CLADE_TREASURY_DRY_RUN=false explicitly.
+  if (process.env.CLADE_TREASURY_DRY_RUN !== "false") {
+    throw new Error("CLADE_TREASURY_DRY_RUN is on, so the swap was only simulated. Set CLADE_TREASURY_DRY_RUN=false to send it");
+  }
 
   const key = process.env.CLADE_TREASURY_PRIVATE_KEY;
   if (!key || !isHex(key) || size(key) !== 32) throw new Error("Set a dedicated Hedera testnet treasury signing key");
