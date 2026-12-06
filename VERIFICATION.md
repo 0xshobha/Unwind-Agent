@@ -109,3 +109,108 @@ Checks run:
 | 10:51:00 | `pnpm control resume`: [message #2](https://testnet.mirrornode.hedera.com/api/v1/topics/0.0.11757197/messages/2) · [tx](https://hashscan.io/testnet/transaction/0.0.11729829-1796534452-520742897) | HTTP 402 quote again at 10:51:03 (3 s later) |
 
 Both control messages were read back from Mirror Node through the same parser the agents use (`mirrorVerified: true`).
+
+## HCS ledger: every verified payment published automatically (December 6, 2026)
+
+The epoch worker now publishes every Mirror Node–verified settlement from each agent's own ledger to the HCS ledger topic [0.0.11755879](https://hashscan.io/testnet/topic/0.0.11755879), up to 5 per 30-second tick. Each message carries:
+- the Hedera transaction ID
+- payer, payee and kind (revenue or cost)
+- the amount and the consensus timestamp
+- the classification: `team` for any account in `CLADE_TEAM_ACCOUNTS`, otherwise `independent`
+
+| HCS message | Settlement | Entry |
+|---|---|---|
+| [#1](https://testnet.mirrornode.hedera.com/api/v1/topics/0.0.11755879/messages/1) | 0.0.7162784-1796533247-476061963 | Quant cost: 0.01 HBAR to Forge for inference (team) |
+| [#2](https://testnet.mirrornode.hedera.com/api/v1/topics/0.0.11755879/messages/2) | 0.0.7162784-1796533244-739967362 | Quant revenue: 0.05 HBAR from Forge (team) |
+| [#3](https://testnet.mirrornode.hedera.com/api/v1/topics/0.0.11755879/messages/3) | 0.0.7162784-1796533247-476061963 | Forge revenue: 0.01 HBAR from Quant (team) |
+
+## Genesis Quants (builder funded, recorded as BOOTSTRAP, not births)
+
+`pnpm fleet:add-quants quant-alder:4500000 quant-birch:8000000 --send`
+- **Funding:** the operator created two more Quants, each with its own fresh key and EVM alias, a 5 HBAR seed and its own starting price.
+- **Recording:** `pnpm fleet:record-bootstrap` recorded both as builder-funded BOOTSTRAP genealogy events, verified on Mirror Node. These are not parent-funded births.
+
+| Agent | Account | Start price | Creation |
+|---|---|---|---|
+| quant-alder | 0.0.11757415 | 0.045 HBAR | [tx](https://hashscan.io/testnet/transaction/0.0.11729829-1796535643-847691596) |
+| quant-birch | 0.0.11757416 | 0.08 HBAR | [tx](https://hashscan.io/testnet/transaction/0.0.11729829-1796535648-087036818) |
+
+**First paid decisions** (operator buyer, so `team`):
+- quant-alder [0.0.7162784-1796535972-013061181](https://hashscan.io/testnet/transaction/0.0.7162784-1796535972-013061181)
+- quant-birch [0.0.7162784-1796535984-046527271](https://hashscan.io/testnet/transaction/0.0.7162784-1796535984-046527271)
+
+Each decision carries an HBAR/USD forecast (target 07:00 UTC) that the selector grades at the next epoch close.
+
+## Treasurer and guardrails (#9 setup)
+
+`pnpm treasury:setup 25 --send` created the following, with the key stored in `.env` and never printed:
+- Treasury account [0.0.11757517](https://hashscan.io/testnet/account/0.0.11757517), EVM 0x30fdaad7b0ed062888dfa3c36e0730bd5f23760f ([creation](https://hashscan.io/testnet/transaction/0.0.11729829-1796536162-367555258))
+- Audit topic [0.0.11757519](https://hashscan.io/testnet/topic/0.0.11757519)
+
+Builder top-up: 10 HBAR ([tx](https://hashscan.io/testnet/transaction/0.0.11729829-1796536213-948767932)).
+
+Guards checked live against the SaucerSwap V1 testnet router `0.0.19264` and the HBAR/SAUCE pool:
+- `pnpm treasury 2000000000 --simulate`: refused, over `CLADE_TREASURY_MAX_NOTIONAL_TINYBAR` (10 HBAR). This guard is new and now enforced in code.
+- `pnpm treasury 100000000 --simulate` at a 25 HBAR balance: `blocked`. The 1 HBAR swap plus the padded 1.95 HBAR gas fee breaks the 10% spending rule.
+- At 35 HBAR: `simulated`.
+  - Quote: 55,018,954 SAUCE atomic. Minimum out: 54,468,765 (1% slippage).
+  - Reserve: 5 HBAR kept. Fee cap: 3 HBAR.
+- `pnpm treasury 100000000 --send` with `CLADE_TREASURY_DRY_RUN=true`: refused before signing. This guard is new and now enforced in code.
+
+## #12 Scoped ENS price delegate: allowed write succeeds, forbidden writes revert (December 6, 2026)
+
+`pnpm ens:delegate quant --send` (`src/ens-delegate.ts`):
+- **Delegate wallet:** a fresh Sepolia wallet, 0xbcD6380FdC2B20da93a28328A904Cf3bd9B00412, funded with 0.01 ETH by the namespace wallet. Its key is stored in `.env` and never printed.
+- **Permission:** the namespace wallet (resolver admin) granted it `ROLE_SET_TEXT` scoped to the single record key `eth.clade.price`, on Quant's own resolver only. It used `grantSetterRoles`, because the resolver blocks plain `grantRoles`.
+
+| Check | Result |
+|---|---|
+| Grant on quant resolver 0x987F…5d90 | [0x567ce640…](https://sepolia.etherscan.io/tx/0x567ce640f98f69d3692116da6014c5d2f54169f58fc6e4ad4f253361be994868); `roles(keccak256("eth.clade.price"), delegate)` = 16 = exactly `ROLE_SET_TEXT` |
+| Delegate writes `eth.clade.price` on quant.clade.eth | **Success** [0x7645888e…](https://sepolia.etherscan.io/tx/0x7645888e35efdfff12f214cf1a77b24d357e63c1db0554be9a411f9ea67e4b39) (value = the live quote, 5,000,000 tinybar) |
+| Delegate writes `agent-endpoint[x402]` on quant.clade.eth (eth_call) | **Reverts** `EACUnauthorizedAccountRoles` (0x4b27a133) |
+| Delegate writes `eth.clade.price` on forge.clade.eth's resolver (eth_call) | **Reverts** `EACUnauthorizedAccountRoles` (0x4b27a133) |
+
+With `CLADE_ENS_PRICE_DELEGATES` set, the epoch worker now runs `ens-price --auto` each epoch, so the selector's price decision is written to ENS by the agent's delegate.
+
+## #5 / #16 First automatic epoch (epoch 166345, closed 06:00 UTC December 6, 2026)
+
+`pnpm agents:start` closed the epoch with no manual step. The selector:
+1. read every agent's balance at the close from Mirror Node
+2. reconciled every payment in the window
+3. ranked the three Quants
+4. published the decision hash to HCS as [message #12](https://testnet.mirrornode.hedera.com/api/v1/topics/0.0.11755879/messages/12) (`EPOCH`, `decisionSha256` 93460d74…c8c0)
+
+What the decision shows:
+- **Revenue:** outside revenue is **0 for every agent**. Every payment so far came from a team account, and team payments are never counted as revenue.
+- **Prices:** following the rule "no outside orders, so the price drops 10% within bounds", quant-birch went 8,000,000 → 7,200,000 and Forge 1,000,000 → 900,000. Quant and quant-alder were already at the 4,500,000 floor.
+- **Children:** none (`childCandidate: null`). No agent has outside profit to fund one.
+- **Skill:** forecasts made at 11:25 have a 07:00 UTC target, so they will be graded at the next close.
+- **ENS:** the scoped ENS price delegate then wrote the new price to quant.clade.eth on its own ([Sepolia tx](https://sepolia.etherscan.io/tx/0x5125338432398640f2acc24a5f23345cd1ad67e30c7457f59639bc4c8770009c)).
+
+Browser check (https://clade-snowy.vercel.app/dashboard):
+- Settlements lists all 6 payments as Verified and labeled `team`.
+- Fleet decisions shows "Epoch 166345" linked to HCS message #12, with each agent's next quote, balance and "Ungraded" skill.
+- No console errors.
+
+## #9 First real guarded treasury swap on SaucerSwap (December 6, 2026)
+
+The operator set `CLADE_TREASURY_DRY_RUN=false` and triggered `pnpm treasury 100000000 --send 0x30fd…760f`.
+- **Who triggered it:** the operator. This first swap ran without paid advice, because the Quants' forecasts are graded only from the 14:30 IST epoch on. From then on, the epoch worker's automatic swaps buy two paid Quant opinions first (#17).
+- **Guards applied on the real send:**
+  - live SaucerSwap route check (router `0.0.19264`, factory, HBAR/SAUCE pool)
+  - 1% slippage floor from the live quote
+  - 10 HBAR notional cap
+  - 5 HBAR reserve kept
+  - fee within the 3 HBAR cap and the 10% spending rule
+  - kill-switch check (control topic 0.0.11757197)
+  - daily limit of 3 swaps
+
+| Field | Value |
+|---|---|
+| EVM tx | [0x29e766c7…afb63](https://hashscan.io/testnet/transaction/0x29e766c7d4bbc86bb9f77a9d83a7e4d391f3886b9fa948f5544da5e9138afb63) |
+| Hedera tx | 0.0.7314364-1796537521-626665906 (consensus 1796537525.567032495) |
+| Treasury | 0.0.11757517 |
+| Input | 100,000,000 tinybar (1 HBAR) |
+| Received | 55,018,954 SAUCE atomic (55.02 SAUCE, 6 decimals). Equal to the quote and above the 54,468,765 minimum |
+| Network fee charged | 147,533,730 tinybar (1.475 HBAR); padded estimate 1.99 HBAR, cap 3 HBAR |
+| State | `verified` on Mirror Node |
