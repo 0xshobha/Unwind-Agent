@@ -6,7 +6,10 @@ import type { FleetPublication, FleetSnapshot, LedgerSnapshot, TreasuryAuditDeci
 import type { GradedForecast } from "../../../../src/forecast";
 import { apiUrl, hbar, request } from "./api";
 
+type ServiceHealth = { payments: "x402" | "disabled" };
+
 type Result = {
+  health: ServiceHealth | null;
   ledger: LedgerSnapshot | null;
   fleet: FleetSnapshot | null;
 };
@@ -59,9 +62,11 @@ export function AgentBooks({ transaction }: { transaction?: string }) {
     void Promise.allSettled([
       request<LedgerSnapshot>("/api/ledger"),
       request<FleetSnapshot>("/api/fleet"),
-    ]).then(([ledger, fleet]) => {
+      request<ServiceHealth>("/health"),
+    ]).then(([ledger, fleet, health]) => {
       if (cancelled) return;
       setResult({
+        health: health.status === "fulfilled" ? health.value : null,
         ledger: ledger.status === "fulfilled" ? ledger.value : null,
         fleet: fleet.status === "fulfilled" ? fleet.value : null,
       });
@@ -93,7 +98,7 @@ export function AgentBooks({ transaction }: { transaction?: string }) {
       if (receipt?.transaction === id) setTrackedReceipt(receipt);
       if (receipt?.consensusTimestamp) {
         const ledger = await request<LedgerSnapshot>("/api/ledger").catch(() => undefined);
-        if (!cancelled && ledger) setResult((current) => ({ ledger, fleet: current?.fleet ?? null }));
+        if (!cancelled && ledger) setResult((current) => ({ ledger, fleet: current?.fleet ?? null, health: current?.health ?? null }));
       } else if (Date.now() < stopAt) retry = setTimeout(refreshReceipt, 2500);
     }
     void refreshReceipt();
@@ -133,6 +138,12 @@ export function AgentBooks({ transaction }: { transaction?: string }) {
 
   return (
     <>
+      {!loading && result?.health?.payments === "disabled" && (
+        <p className="panel" role="status">Preview mode. Token reports are free and paid checkout is disabled on this host.</p>
+      )}
+      {!loading && !result?.health && (
+        <p className="panel" role="status">Could not check payment service status. Refresh to retry.</p>
+      )}
       {control?.paused && (
         <p className="panel" role="status">{control.ready ? `Paused by control topic #${control.sequence}` : "Waiting for the control topic"}</p>
       )}
