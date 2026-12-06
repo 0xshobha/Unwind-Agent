@@ -8,6 +8,7 @@ import { privateKeyToAccount } from "viem/accounts";
 import { hederaTestnet, sepolia } from "viem/chains";
 import { isSecretName } from "./env-file.ts";
 import { identityRegistry } from "./identity.ts";
+import { probeInferenceModel } from "./inference.ts";
 import { universalResolver } from "./ens.ts";
 import { saucerswapFactory, saucerswapPath, saucerswapPool, saucerswapRouter } from "./saucerswap.ts";
 
@@ -29,7 +30,7 @@ const features: [string, string[]][] = [
     "CLADE_FORGE_ACCOUNT", "CLADE_FORGE_PRIVATE_KEY", "CLADE_ADDITIONAL_QUANTS", "CLADE_TEAM_ACCOUNTS", "CLADE_INDEPENDENT_ACCOUNTS"]],
   ["hcs", ["CLADE_HCS_TOPIC", "CLADE_GENEALOGY_TOPIC", "CLADE_HCS_MAX_FEE_TINYBAR"]],
   ["#11 control", ["CLADE_CONTROL_TOPIC", "CLADE_CONTROL_OPERATOR"]],
-  ["#18 forge", ["CLADE_LLM_ENDPOINT", "CLADE_LLM_MODEL", "CLADE_LLM_DAILY_CALL_LIMIT", "CLADE_LLM_API_KEY", "CLADE_HBAR_FORECAST"]],
+  ["#18 forge", ["CLADE_LLM_ENDPOINT", "CLADE_LLM_MODEL", "CLADE_LLM_DAILY_CALL_LIMIT", "CLADE_HBAR_FORECAST"]],
   ["#6 identity", ["CLADE_QUANT_AGENT_ID", "CLADE_FORGE_AGENT_ID"]],
   ["#7 ens", ["CLADE_SEPOLIA_RPC", "CLADE_SEPOLIA_PRIVATE_KEY", "CLADE_ENS_ROOT", "CLADE_ENS_USER_REGISTRY"]],
   ["#8 bloxchain", ["CLADE_BLOX_ACCOUNT", "CLADE_BLOX_REQUESTER", "CLADE_BLOX_APPROVER", "CLADE_BLOX_OPERATION_TYPE", "CLADE_BLOX_REQUESTER_KEY"]],
@@ -93,7 +94,8 @@ async function run() {
     for (const name of names) {
       const value = env(name);
       if (!value && optional.has(name)) { record(area, name, "SKIP", "optional, empty"); continue; }
-      record(area, name, value ? "PASS" : "FAIL", value ? (isSecretName(name) ? "set (secret)" : value.length > 60 ? `${value.slice(0, 57)}...` : value) : "missing");
+      const protectedValue = isSecretName(name) || name === "CLADE_LLM_ENDPOINT";
+      record(area, name, value ? "PASS" : "FAIL", value ? (protectedValue ? "set" : value.length > 60 ? `${value.slice(0, 57)}...` : value) : "missing");
     }
   }
 
@@ -122,19 +124,24 @@ async function run() {
     } catch { record("rpc", "Sepolia RPC", "FAIL", "unreachable"); }
   } else record("rpc", "Sepolia RPC", "SKIP", "CLADE_SEPOLIA_RPC not set");
 
-  const llm = env("CLADE_LLM_ENDPOINT");
-  const llmKey = env("CLADE_LLM_API_KEY");
-  if (llm && llmKey) {
+  async function checkModel(label: string, endpoint: string | undefined, model: string | undefined,
+    key: string | undefined, optional = false,
+  ) {
+    if (optional && !endpoint && !model && !key) return record("rpc", label, "SKIP", "not configured");
+    if (!endpoint || !model) return record("rpc", label, "FAIL", "endpoint and model are required");
     try {
-      const models = new URL(llm.replace(/\/chat\/completions\/?$/, "/models"));
-      const response = await fetch(models, { headers: { Authorization: `Bearer ${llmKey}` }, signal: AbortSignal.timeout(8000) });
-      const body = response.ok ? await response.json() as { data?: { id?: string }[] } : undefined;
-      const model = env("CLADE_LLM_MODEL");
-      const listed = body?.data?.some(({ id }) => id === model);
-      record("rpc", "LLM provider", response.ok && listed ? "PASS" : "FAIL",
-        response.ok ? (listed ? `${models.host}, model ${model} available` : `model ${model ?? "(unset)"} not listed`) : `HTTP ${response.status}`);
-    } catch { record("rpc", "LLM provider", "FAIL", "unreachable"); }
-  } else record("rpc", "LLM provider", "SKIP", "endpoint or API key not set");
+      const host = await probeInferenceModel(new URL(endpoint), key, model);
+      record("rpc", label, "PASS", `${host} lists the configured model`);
+    } catch {
+      record("rpc", label, "FAIL", "provider configuration or model catalog check failed");
+    }
+  }
+
+  await Promise.all([
+    checkModel("Forge primary model", env("CLADE_LLM_ENDPOINT"), env("CLADE_LLM_MODEL"), env("CLADE_LLM_API_KEY")),
+    checkModel("Forge fallback model", env("CLADE_LLM_FALLBACK_ENDPOINT"), env("CLADE_LLM_FALLBACK_MODEL"),
+      env("CLADE_LLM_FALLBACK_API_KEY"), true),
+  ]);
 
   // 3. Balances, and keys that really control their accounts.
   const operator = env("CLADE_HCS_OPERATOR");

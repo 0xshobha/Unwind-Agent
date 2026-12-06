@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createInference, orchestrateInference, parseFacts, parseSignal } from "../src/inference.ts";
+import { createInference, orchestrateInference, parseFacts, parseSignal, probeInferenceModel } from "../src/inference.ts";
 import { openLedger } from "../src/ledger.ts";
 
 test("Forge bounds input and accepts only a structured review signal", async () => {
@@ -69,4 +69,18 @@ test("Forge accepts keyless loopback inference and keeps cloud authorization off
   assert.equal((await local(facts)).signal, "WAIT");
   assert.throws(() => createInference(new URL("http://example.invalid"), undefined, "local"), /explicit loopback/);
   assert.throws(() => createInference(new URL("https://example.invalid"), undefined, "remote"), /CLADE_LLM_API_KEY/);
+});
+
+test("preflight checks the model catalog without calling inference or exposing a key to loopback", async () => {
+  const local = new URL("http://127.0.0.1:8080/v1/chat/completions?version=1");
+  const fixture: typeof fetch = async (url, init) => {
+    assert.equal(String(url), "http://127.0.0.1:8080/v1/models?version=1");
+    assert.equal(new Headers(init?.headers).has("Authorization"), false);
+    assert.equal(init?.redirect, "error");
+    return Response.json({ data: [null, { id: "fixture" }] });
+  };
+  assert.equal(await probeInferenceModel(local, "unused-test-key", "fixture", fixture), "127.0.0.1:8080");
+  await assert.rejects(probeInferenceModel(local, undefined, "missing", fixture), /missing from the provider catalog/);
+  await assert.rejects(probeInferenceModel(new URL("https://example.invalid/v1/chat/completions"),
+    undefined, "fixture", async () => assert.fail("no request without a key")), /API_KEY/);
 });

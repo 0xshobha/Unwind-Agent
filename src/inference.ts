@@ -42,16 +42,38 @@ function stringList(value: unknown): value is string[] {
 
 class InferenceUnavailable extends Error {}
 
-export function createInference(
-  endpoint: URL, apiKey: string | undefined, model: string, get = fetch, timeoutMs?: number,
-) {
+function providerConnection(endpoint: URL, apiKey: string | undefined) {
   const loopback = endpoint.protocol === "http:" && ["127.0.0.1", "[::1]"].includes(endpoint.hostname);
   if ((!loopback && endpoint.protocol !== "https:") || endpoint.username || endpoint.password || endpoint.hash) {
     throw new Error("Forge inference endpoint must use HTTPS or an explicit loopback HTTP address");
   }
   if (!loopback && !apiKey) throw new Error("Set CLADE_LLM_API_KEY for remote Forge inference");
-  const headers = new Headers({ "Content-Type": "application/json" });
+  const headers = new Headers();
   if (!loopback) headers.set("Authorization", `Bearer ${apiKey}`);
+  return { headers, loopback };
+}
+
+export async function probeInferenceModel(endpoint: URL, apiKey: string | undefined, model: string, get = fetch) {
+  const { headers } = providerConnection(endpoint, apiKey);
+  const models = new URL(endpoint);
+  if (!/\/chat\/completions\/?$/.test(models.pathname)) {
+    throw new Error("The model catalog check requires an OpenAI-compatible chat completions URL");
+  }
+  models.pathname = models.pathname.replace(/\/chat\/completions\/?$/, "/models");
+  const response = await get(models, { headers, redirect: "error", signal: AbortSignal.timeout(8000) });
+  if (!response.ok) throw new Error(`Model catalog returned HTTP ${response.status}`);
+  const body = await response.json();
+  if (!Array.isArray(body?.data) || !body.data.some((item: { id?: string } | null) => item?.id === model)) {
+    throw new Error("The configured model is missing from the provider catalog");
+  }
+  return models.host;
+}
+
+export function createInference(
+  endpoint: URL, apiKey: string | undefined, model: string, get = fetch, timeoutMs?: number,
+) {
+  const { headers, loopback } = providerConnection(endpoint, apiKey);
+  headers.set("Content-Type", "application/json");
   const responseFormat = loopback ? {
     type: "json_schema", json_schema: { name: "token_control_assessment", strict: true, schema: {
       type: "object", additionalProperties: false, required: ["signal", "rationale"],
