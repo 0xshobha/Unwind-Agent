@@ -123,27 +123,36 @@ export async function verifyRelease(
 
   async function quote(url: URL, recipient: string, init?: RequestInit) {
     const response = await request(url, init ?? { headers: { Accept: "application/json" } });
+    if (response.status !== 402) throw new Error(`${url.pathname} returned HTTP ${response.status}; expected an x402 quote (HTTP 402)`);
     return readHostedHbarQuote(response, url, recipient);
   }
 
-  const forgeEndpoint = local("/a/forge/assess");
-  const forgeRequest = await paidRequestForToken(forgeEndpoint, tokenId, request);
-  const [health, dashboard, control, fleet, quantTerms, forgeTerms, wallet] = await Promise.all([
-    read<{ network?: string; payments?: string; forge?: boolean; paidDecisions?: boolean }>(local("/health"), "Health"),
-    request(local("/dashboard/")),
-    read<{ ready?: boolean; paused?: boolean; sequence?: number } | null>(local("/api/control"), "Spending control"),
-    read<FleetSnapshot>(local("/api/fleet"), "Fleet"),
-    quote(local(`/a/quant/tokens/${tokenId}`), quant),
-    quote(forgeEndpoint, forge, forgeRequest),
-    request(local("/api/wallet")),
-  ]);
+  const health = await read<{
+    network?: string; payments?: string; forge?: boolean; paidDecisions?: boolean; standby?: boolean;
+  }>(local("/health"), "Health");
+  if (health.network === "hedera:testnet" && health.payments === "disabled") {
+    throw new Error(`${origin.origin} is a preview with payments disabled; use the paid Hedera testnet origin`);
+  }
   if (health.network !== "hedera:testnet" || health.payments !== "x402" || !health.forge || !health.paidDecisions) {
     throw new Error("The hosted health response is missing the Hedera testnet paid Quant or Forge capability");
   }
+  if (health.standby === true) throw new Error(`${origin.origin} is a standby with the epoch worker disabled; use the primary paid origin`);
+  const control = await read<{ ready?: boolean; paused?: boolean; sequence?: number } | null>(
+    local("/api/control"), "Spending control",
+  );
+  if (!control?.ready || control.paused !== false) throw new Error("The spending control feed is unavailable or paused");
+
+  const forgeEndpoint = local("/a/forge/assess");
+  const [dashboard, fleet, quantTerms, forgeTerms, wallet] = await Promise.all([
+    request(local("/dashboard/")),
+    read<FleetSnapshot>(local("/api/fleet"), "Fleet"),
+    quote(local(`/a/quant/tokens/${tokenId}`), quant),
+    paidRequestForToken(forgeEndpoint, tokenId, request).then((init) => quote(forgeEndpoint, forge, init)),
+    request(local("/api/wallet")),
+  ]);
   if (!dashboard.ok || !dashboard.headers.get("content-security-policy")?.includes("script-src 'self'")) {
     throw new Error("The dashboard is unavailable or missing its script policy");
   }
-  if (!control?.ready || control.paused !== false) throw new Error("The spending control feed is unavailable or paused");
 
   let walletCheckoutConfigured = false;
   if (wallet.ok) {

@@ -12,6 +12,7 @@ test("only the configured dashboard origin may read the API cross-origin, and on
   const service = await createCladeService({
     CLADE_LEDGER_PATH: join(directory, "ledger.sqlite"),
     CLADE_WEB_ORIGIN: "https://dashboard.example",
+    CLADE_EPOCH_WORKER: "off",
   });
   const server = createServer(service.app).listen(0, "127.0.0.1");
   try {
@@ -22,6 +23,7 @@ test("only the configured dashboard origin may read the API cross-origin, and on
 
     const allowed = await fetch(`${base}/health`, { headers: { Origin: "https://dashboard.example" } });
     assert.equal(allowed.status, 200);
+    assert.equal((await allowed.json()).standby, true);
     assert.equal(allowed.headers.get("access-control-allow-origin"), "https://dashboard.example");
     assert.match(allowed.headers.get("access-control-expose-headers") ?? "", /Payment-Required/);
     assert.match(allowed.headers.get("vary") ?? "", /Origin/);

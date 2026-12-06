@@ -7,6 +7,28 @@ import { gradeForecast, marketSource, skillFromBrier } from "../src/forecast.ts"
 import { ledgerCsv } from "../src/ledger-csv.ts";
 import { verifyOutsidePurchase, verifyRelease } from "../src/verify-release.ts";
 
+test("release verification rejects preview, standby and paused hosts before requesting a paid quote", async () => {
+  const origin = "https://clade.example";
+  const paid = { network: "hedera:testnet", payments: "x402", forge: true, paidDecisions: true };
+  const calls: string[] = [];
+  async function healthCheck(health: object, expected: RegExp) {
+    calls.length = 0;
+    const get: typeof fetch = async (url) => {
+      calls.push(new URL(String(url)).pathname);
+      if (String(url) === `${origin}/health`) return Response.json(health);
+      assert.equal(String(url), `${origin}/api/control`);
+      return Response.json({ ready: true, paused: true });
+    };
+    await assert.rejects(verifyRelease(origin, "0.0.11", "0.0.12", "0.0.1234", get), expected);
+  }
+  await healthCheck({ ...paid, payments: "disabled" }, /preview with payments disabled/);
+  assert.deepEqual(calls, ["/health"]);
+  await healthCheck({ ...paid, standby: true }, /standby with the epoch worker disabled/);
+  assert.deepEqual(calls, ["/health"]);
+  await healthCheck(paid, /control feed is unavailable or paused/);
+  assert.deepEqual(calls, ["/health", "/api/control"]);
+});
+
 test("release verification checks the hosted quote, persisted epoch commitment and recent settlement evidence", async () => {
   const origin = "https://clade.example";
   const quant = "0.0.11", forge = "0.0.12", token = "0.0.1234";

@@ -215,6 +215,7 @@ export async function createCladeService(env: NodeJS.ProcessEnv, dependencies: {
     response.json({
       app: "clade", network: "hedera:testnet", payments: payTo ? "x402" : "disabled",
       forge: Boolean(provider) || publicForge, paidDecisions: Boolean(forge),
+      ...(env.CLADE_EPOCH_WORKER === "off" && { standby: true }),
     });
   });
 

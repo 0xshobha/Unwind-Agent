@@ -114,6 +114,7 @@ async function run() {
   }
   const team = parseAccountList([...parties, ...additions.map(({ account }) => account), ...retiredAccounts,
     ...parseAccountList(process.env.CLADE_TEAM_ACCOUNTS)].join(","));
+  const standby = hosted && process.env.CLADE_EPOCH_WORKER === "off";
   const shared = {
     CLADE_TEAM_ACCOUNTS: [...team].join(","),
     CLADE_INDEPENDENT_ACCOUNTS: process.env.CLADE_INDEPENDENT_ACCOUNTS,
@@ -125,6 +126,7 @@ async function run() {
     CLADE_CONTROL_TOPIC: process.env.CLADE_CONTROL_TOPIC,
     CLADE_CONTROL_OPERATOR: process.env.CLADE_CONTROL_OPERATOR,
     CLADE_WEB_ORIGIN: process.env.CLADE_WEB_ORIGIN,
+    CLADE_EPOCH_WORKER: standby ? "off" : undefined,
   };
 
   const close: Array<() => Promise<void>> = [];
@@ -213,8 +215,8 @@ async function run() {
     let stopWorker: (() => Promise<void>) | undefined;
     // CLADE_EPOCH_WORKER=off runs a standby copy (for example the free Render service) that serves the same agents
     // but never closes epochs, publishes to HCS, births, retires or swaps, so two hosts cannot act twice.
-    if (hosted && process.env.CLADE_EPOCH_WORKER === "off") console.log(JSON.stringify({ epochWorker: "off (standby host)" }));
-    if (hosted && process.env.CLADE_EPOCH_WORKER !== "off") {
+    if (standby) console.log(JSON.stringify({ epochWorker: "off (standby host)" }));
+    if (hosted && !standby) {
       const roster = join(directory, "hosted-fleet.json");
       await writeFile(roster, JSON.stringify([
         { label: "quant", role: "quant", account: quant.id, price: "5000000", min: "4500000", max: "20000000", ledger: "quant.sqlite", inferenceCapTinybar: String(cap) },

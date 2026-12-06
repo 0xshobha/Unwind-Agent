@@ -6,7 +6,7 @@ import type { FleetPublication, FleetSnapshot, LedgerSnapshot, TreasuryAuditDeci
 import type { GradedForecast } from "../../../../src/forecast";
 import { apiUrl, hbar, request } from "./api";
 
-type ServiceHealth = { payments: "x402" | "disabled" };
+type ServiceHealth = { payments: "x402" | "disabled"; standby?: boolean };
 
 type Result = {
   health: ServiceHealth | null;
@@ -140,6 +140,9 @@ export function AgentBooks({ transaction }: { transaction?: string }) {
     <>
       {!loading && result?.health?.payments === "disabled" && (
         <p className="panel" role="status">Preview mode. Token reports are free and paid checkout is disabled on this host.</p>
+      )}
+      {!loading && result?.health?.standby && (
+        <p className="panel" role="status">Standby host. Fleet epochs and treasury automation run on the primary service.</p>
       )}
       {!loading && !result?.health && (
         <p className="panel" role="status">Could not check payment service status. Refresh to retry.</p>
