@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createInference, parseFacts, parseSignal } from "../src/inference.ts";
+import { createInference, orchestrateInference, parseFacts, parseSignal } from "../src/inference.ts";
 import { openLedger } from "../src/ledger.ts";
 
 test("Forge bounds input and accepts only a structured review signal", async () => {
@@ -16,6 +16,32 @@ test("Forge bounds input and accepts only a structured review signal", async () 
   assert.throws(() => parseFacts({ ...facts, status: "safe" }));
   assert.throws(() => parseFacts({ ...facts, controls: Array(13).fill("test") }));
   assert.throws(() => parseSignal({ signal: "BUY", rationale: "not supported" }));
+});
+
+test("Forge uses the backup only for a transient failure with a remaining attempt", async () => {
+  const facts = parseFacts({ tokenId: "0.0.1183558", status: "active", restrictions: [], controls: [] });
+  const endpoint = new URL("http://127.0.0.1:8080/v1/chat/completions");
+  let status = 503;
+  let backupCalls = 0;
+  const primary = createInference(endpoint, undefined, "primary", async () => new Response(null, { status }));
+  const backup = createInference(endpoint, undefined, "backup", async (_url, init) => {
+    backupCalls++;
+    assert.equal(JSON.parse(String(init?.body)).model, "backup");
+    return Response.json({ choices: [{ message: { content: '{"signal":"WAIT","rationale":"Backup assessment"}' } }] });
+  });
+  const assess = orchestrateInference(primary, backup);
+  let budget = 1;
+  const allow = () => budget-- > 0;
+  assert.equal(await assess(facts, allow), undefined);
+  assert.equal(backupCalls, 0);
+  budget = 2;
+  assert.deepEqual(await assess(facts, allow), { signal: "WAIT", rationale: "Backup assessment" });
+  assert.equal(budget, 0);
+  status = 401;
+  budget = 2;
+  await assert.rejects(assess(facts, allow), /provider is unavailable/);
+  assert.equal(budget, 1);
+  assert.equal(backupCalls, 1);
 });
 
 test("daily spending reservations apply atomically and reset by UTC day", () => {

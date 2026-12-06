@@ -18,6 +18,7 @@ test("the same-origin Forge route quotes Forge and enforces the provider cap bef
   const buyer = "0.0.13";
   const feePayer = "0.0.3";
   let providerCalls = 0;
+  let backupCalls = 0;
   let settled = 0;
   let buyingDecision = false;
   let sale: string | undefined;
@@ -27,9 +28,17 @@ test("the same-origin Forge route quotes Forge and enforces the provider cap bef
   const directory = mkdtempSync(join(tmpdir(), "clade-forge-forecast-"));
   const quantLedgerPath = join(directory, "quant.sqlite");
   const provider = createServer((_req, res) => {
-    providerCalls++;
+    if (++providerCalls === 2) {
+      res.writeHead(503).end();
+      return;
+    }
     res.setHeader("Content-Type", "application/json");
     res.end(JSON.stringify({ choices: [{ message: { content: '{"signal":"WAIT","rationale":"Test fixture"}' } }] }));
+  });
+  const backup = createServer((_req, res) => {
+    backupCalls++;
+    res.setHeader("Content-Type", "application/json");
+    res.end(JSON.stringify({ choices: [{ message: { content: '{"signal":"WAIT","rationale":"Backup fixture"}' } }] }));
   });
   const close: Array<() => void | Promise<void>> = [];
   async function localUrl(server: Server, path: string) {
@@ -59,9 +68,11 @@ test("the same-origin Forge route quotes Forge and enforces the provider cap bef
 
   try {
     const model = await localUrl(provider.listen(0, "127.0.0.1"), "/v1/chat/completions");
+    const backupModel = await localUrl(backup.listen(0, "127.0.0.1"), "/v1/chat/completions");
     const forge = await createCladeService({
       CLADE_PUBLIC_ORIGIN: "https://clade.example",
-      CLADE_LLM_ENDPOINT: model.href, CLADE_LLM_MODEL: "fixture", CLADE_LLM_DAILY_CALL_LIMIT: "2",
+      CLADE_LLM_ENDPOINT: model.href, CLADE_LLM_MODEL: "fixture", CLADE_LLM_DAILY_CALL_LIMIT: "3",
+      CLADE_LLM_FALLBACK_ENDPOINT: backupModel.href, CLADE_LLM_FALLBACK_MODEL: "backup",
       CLADE_PAY_TO: forgeAccount, CLADE_PRICE_TINYBAR: "1000000", CLADE_LEDGER_PATH: ":memory:",
     }, { facilitator });
     close.push(forge.close);
@@ -116,6 +127,7 @@ test("the same-origin Forge route quotes Forge and enforces the provider cap bef
     const paid = await buyDecision(decisionUrl, request);
     buyingDecision = false;
     const report = await paid.response.json();
+    assert.equal(report.assessment.rationale, "Backup fixture");
     assert.ok([baseline, baseline + 3600].includes(report.forecast.baselineAt));
     const target = report.forecast.targetAt;
     const book = openLedger(quantLedgerPath, new Set(), new Set());
@@ -127,6 +139,7 @@ test("the same-origin Forge route quotes Forge and enforces the provider cap bef
     await assert.rejects(buy(endpoint, facts), (error) => error instanceof PaidRequestError && error.status === 429);
     await assert.rejects(buyDecision(decisionUrl, request), (error) => error instanceof PaidRequestError && error.status === 429);
     assert.equal(providerCalls, 2);
+    assert.equal(backupCalls, 1);
     assert.equal(settled, 3);
   } finally {
     for (const cleanup of close.reverse()) await cleanup();

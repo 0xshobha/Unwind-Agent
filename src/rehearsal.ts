@@ -169,6 +169,9 @@ async function run() {
       CLADE_PAY_TO: forge.id, CLADE_PRICE_TINYBAR: String(cap), CLADE_LEDGER_PATH: join(directory, "forge.sqlite"),
       CLADE_LLM_ENDPOINT: endpoint, CLADE_LLM_MODEL: model, CLADE_LLM_API_KEY: process.env.CLADE_LLM_API_KEY,
       CLADE_LLM_DAILY_CALL_LIMIT: calls,
+      CLADE_LLM_FALLBACK_ENDPOINT: process.env.CLADE_LLM_FALLBACK_ENDPOINT,
+      CLADE_LLM_FALLBACK_MODEL: process.env.CLADE_LLM_FALLBACK_MODEL,
+      CLADE_LLM_FALLBACK_API_KEY: process.env.CLADE_LLM_FALLBACK_API_KEY,
     });
     fleetLedgers.push(forgeService.ledgerEntries);
     for (const agent of additions) {
