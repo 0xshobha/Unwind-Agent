@@ -1,0 +1,47 @@
+name: Build and test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      NEXT_TELEMETRY_DISABLED: "1"
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - name: Check for tracked local startup files
+        run: |
+          if [ -n "$(git ls-files -- .env ':(glob)**/.env' init apps/web/init)" ]; then
+            echo "::error::The checkout contains tracked local startup or environment files."
+            exit 1
+          fi
+      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+      - uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
+        with:
+          node-version: 22.22.0
+      - run: pnpm install --frozen-lockfile --ignore-scripts
+      - run: pnpm typecheck
+      - run: pnpm lint
+      - run: pnpm test
+      - run: pnpm build
+      - name: Smoke test the built dashboard and API
+        shell: bash
+        run: |
+          HOST=127.0.0.1 PORT=4021 CLADE_LEDGER_PATH=:memory: node dist/server.js > /tmp/clade-ci.log 2>&1 &
+          clade_pid=$!
+          trap 'kill "$clade_pid" 2>/dev/null || true' EXIT
+          if ! curl --fail --silent --show-error --retry 10 --retry-connrefused --retry-delay 1 --max-time 5 \
+            http://127.0.0.1:4021/health | jq -e '.network == "hedera:testnet" and .payments == "disabled"'; then
+            cat /tmp/clade-ci.log
+            exit 1
+          fi
+          curl --fail --silent --show-error --max-time 5 http://127.0.0.1:4021/dashboard/ > /dev/null

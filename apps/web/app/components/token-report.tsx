@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import type { PaymentRequired } from "@x402/core/types";
 import { apiHeaders, apiUrl, crossOriginApi } from "./api";
 import { WalletCheckout, walletConfig } from "./wallet-checkout";
@@ -8,7 +8,7 @@ import type { TokenReport as Report } from "../../../../src/contracts";
 
 type ReportState =
   | { status: "idle" | "pending" }
-  | { status: "notice"; message: string }
+  | { status: "notice"; message: string; checkoutUrl?: string }
   | { status: "quote"; challenge: PaymentRequired; tokenId: string; config: NonNullable<Awaited<ReturnType<typeof walletConfig>>> }
   | { status: "success"; report: Report; transaction?: string; verified?: boolean };
 
@@ -18,6 +18,12 @@ export function TokenReport({ onPaymentAttempt, trackedTransaction }: {
 }) {
   const [state, setState] = useState<ReportState>({ status: "idle" });
   const [walletBusy, setWalletBusy] = useState(false);
+  const [tokenId, setTokenId] = useState("");
+
+  useEffect(() => {
+    const token = new URLSearchParams(window.location.search).get("token");
+    if (token && /^\d+\.\d+\.\d+$/.test(token)) setTokenId(token);
+  }, []);
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -37,9 +43,11 @@ export function TokenReport({ onPaymentAttempt, trackedTransaction }: {
           setState({ status: "quote", challenge: decodePaymentRequiredHeader(quote), tokenId: id, config });
           return;
         }
-        setState({ status: "notice", message: crossOriginApi
-          ? `This report requires x402 payment. Pay with a wallet on ${apiUrl("/dashboard/")} or use pnpm buy.`
-          : "This report requires x402 payment. Use pnpm buy with a Hedera testnet account." });
+        setState({
+          status: "notice",
+          message: "This report requires x402 payment. You can use pnpm buy with a Hedera testnet account.",
+          ...(crossOriginApi ? { checkoutUrl: apiUrl(`/dashboard/?token=${encodeURIComponent(id)}#token-report`) } : {}),
+        });
         return;
       }
       const data = await response.json();
@@ -81,6 +89,7 @@ export function TokenReport({ onPaymentAttempt, trackedTransaction }: {
         <label htmlFor="token">Hedera testnet token ID</label>
         <div className="field">
           <input id="token" name="token" required inputMode="decimal" placeholder="0.0.1183558"
+            value={tokenId} onChange={(event) => setTokenId(event.target.value)}
             pattern={"[0-9]+\\.[0-9]+\\.[0-9]+"} />
           <button disabled={pending || walletBusy}>Get report</button>
         </div>
@@ -91,6 +100,9 @@ export function TokenReport({ onPaymentAttempt, trackedTransaction }: {
       <p role="status" className="report-status">
         {pending ? "Requesting the report…" : state.status === "notice" ? state.message : ""}
       </p>
+      {state.status === "notice" && state.checkoutUrl && (
+        <p><a href={state.checkoutUrl}>Open checkout on the paid service</a></p>
+      )}
       {state.status === "quote" && <WalletCheckout key={state.tokenId} challenge={state.challenge} tokenId={state.tokenId}
         config={state.config} onBusy={setWalletBusy} onAttempt={onPaymentAttempt} onPaid={(report, transaction) => {
           setState({ status: "success", report, transaction });
