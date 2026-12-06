@@ -56,7 +56,7 @@ test("release verification checks the hosted quote, persisted epoch commitment a
   let wrongDigest = false;
   let wrongCandle = false;
   let walletConfigured = false;
-  let walletReportReady = false;
+  let walletCheckoutReady = false;
   let forgeClassification: LedgerEntry["classification"] = "independent";
   let showLifecycle = false;
   let wrongBirthWallet = false;
@@ -137,7 +137,7 @@ test("release verification checks the hosted quote, persisted epoch commitment a
       case "/api/ledger": return Response.json({ externalPayerCount: forgeClassification === "independent" ? 1 : 0, entries: entries() });
       case "/api/ledger.csv": return new Response(ledgerCsv(entries()));
       case `/api/ledger/settlements/${walletSale.transaction}`: return Response.json({
-        transaction: walletSale.transaction, consensusTimestamp: walletSale.consensusTimestamp, walletReport: walletReportReady,
+        transaction: walletSale.transaction, consensusTimestamp: walletSale.consensusTimestamp, walletCheckout: walletCheckoutReady,
       });
       default: {
         assert.ok([ `/a/quant/tokens/${token}`, "/a/forge/assess"].includes(url.pathname));
@@ -180,9 +180,12 @@ test("release verification checks the hosted quote, persisted epoch commitment a
   await assert.rejects(verifyRelease("http://127.0.0.1:4037", quant, forge, token, get, commerce), /non-loopback HTTPS/);
   await assert.rejects(checkout(), /configured WalletConnect/);
   walletConfigured = true;
-  await assert.rejects(checkout(), /lacks a matching verified wallet report/);
-  walletReportReady = true;
+  await assert.rejects(checkout(), /lacks a matching verified wallet checkout/);
+  walletCheckoutReady = true;
   forgeClassification = "team";
+  assert.deepEqual((await verifyRelease(origin, quant, forge, token, get, { wallet: walletSale.transaction })).checkoutEvidence, {
+    wallet: { transaction: walletSale.transaction, consensusTimestamp: walletSale.consensusTimestamp },
+  });
   await assert.rejects(checkout(), /missing from verified independent revenue/);
   forgeClassification = "independent";
   assert.deepEqual((await checkout()).checkoutEvidence, {

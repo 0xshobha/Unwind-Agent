@@ -194,7 +194,7 @@ test("x402 reports recognize each settlement once, including an interrupted faci
     await service.reconcile();
     await service.reconcile();
     assert.deepEqual(await (await fetch(recoveryUrl)).json(), {
-      transaction: recoveringId, consensusTimestamp: recoveringTimestamp, walletReport: true,
+      transaction: recoveringId, consensusTimestamp: recoveringTimestamp, walletReport: true, walletCheckout: true,
     });
     const recoveredLedger = await ledger();
     assert.equal(recoveredLedger.entries.length, 2);

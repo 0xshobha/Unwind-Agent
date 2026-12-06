@@ -147,6 +147,23 @@ export function openLedger(path: string, team: ReadonlySet<string>, independent:
       tx TEXT PRIMARY KEY REFERENCES wallet_reports(tx) ON DELETE CASCADE,
       origin TEXT NOT NULL
     ) STRICT;
+    CREATE TABLE IF NOT EXISTS verified_wallet_checkouts (
+      tx TEXT PRIMARY KEY REFERENCES settlements(tx) ON DELETE CASCADE,
+      origin TEXT NOT NULL
+    ) STRICT;
+    CREATE TRIGGER IF NOT EXISTS verify_wallet_checkout AFTER UPDATE OF consensus_timestamp ON settlements
+    WHEN OLD.consensus_timestamp IS NULL AND NEW.consensus_timestamp IS NOT NULL AND NEW.kind = 'revenue'
+    BEGIN
+      INSERT OR IGNORE INTO verified_wallet_checkouts (tx, origin)
+      SELECT r.tx, o.origin FROM wallet_reports r JOIN wallet_report_origins o ON o.tx = r.tx
+      WHERE r.tx = NEW.tx AND r.sender = NEW.sender AND r.recipient = NEW.recipient AND r.tinybar = NEW.tinybar;
+    END;
+    INSERT OR IGNORE INTO verified_wallet_checkouts (tx, origin)
+    SELECT r.tx, o.origin FROM wallet_reports r
+    JOIN wallet_report_origins o ON o.tx = r.tx
+    JOIN settlements s ON s.tx = r.tx AND s.sender = r.sender AND s.recipient = r.recipient
+      AND s.tinybar = r.tinybar AND s.kind = 'revenue'
+    WHERE s.consensus_timestamp IS NOT NULL;
     CREATE TABLE IF NOT EXISTS selector_epochs (
       epoch INTEGER PRIMARY KEY,
       decision TEXT NOT NULL
@@ -394,6 +411,8 @@ export function openLedger(path: string, team: ReadonlySet<string>, independent:
       AND s.tinybar = r.tinybar AND s.kind = 'revenue'
     WHERE r.tx = ? AND o.origin = ? AND r.expires_at > ? AND s.consensus_timestamp IS NOT NULL
   `);
+
+  const getVerifiedWalletCheckout = db.prepare("SELECT 1 FROM verified_wallet_checkouts WHERE tx = ? AND origin = ?");
 
   const reserve = db.prepare(`
     INSERT INTO daily_budget (bucket, day, used) VALUES (?, ?, ?)
@@ -826,6 +845,9 @@ export function openLedger(path: string, team: ReadonlySet<string>, independent:
     },
     hasSettledWalletReport(transaction: string, origin: string, now = Date.now()) {
       return Boolean(hasSettledWalletReport.get(transaction, origin, now));
+    },
+    hasVerifiedWalletCheckout(transaction: string, origin: string) {
+      return Boolean(getVerifiedWalletCheckout.get(transaction, origin));
     },
     pendingEnsPrices() {
       return ensPrices.all().map((row) => ({

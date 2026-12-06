@@ -237,6 +237,8 @@ export async function createCladeService(env: NodeJS.ProcessEnv, dependencies: {
       transaction: receipt.transaction, consensusTimestamp: receipt.consensusTimestamp,
       ...(receipt.consensusTimestamp && publicOrigin &&
         ledger.hasSettledWalletReport(receipt.transaction, publicOrigin.origin) ? { walletReport: true } : {}),
+      ...(receipt.consensusTimestamp && publicOrigin &&
+        ledger.hasVerifiedWalletCheckout(receipt.transaction, publicOrigin.origin) ? { walletCheckout: true } : {}),
     } : null);
   });
 
