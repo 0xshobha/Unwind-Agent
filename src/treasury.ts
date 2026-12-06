@@ -5,7 +5,7 @@ import { identityClient } from "./identity.ts";
 import { openLedger } from "./ledger.ts";
 import { exceedsCombinedTreasuryBudget, guardAdviceBudget, guardTreasurySwap, treasuryExecutionMode, treasuryGasBudget, weibarsPerTinybar } from "./treasury-policy.ts";
 import { adviceVote, chooseAdvisers, collectVerifiedAdvice, TreasuryAdviceError } from "./treasury-advice.ts";
-import { treasurySenderMatches, treasuryTransferEvidence } from "./treasury-evidence.ts";
+import { treasurySenderMatches, treasuryTransferEvidence, verifyTreasuryPublication } from "./treasury-evidence.ts";
 import { createControlTopic } from "./control-topic.ts";
 import { isEntityId } from "./token-report.ts";
 import { saucerswapFactory, saucerswapPath, saucerswapPool, saucerswapRouter } from "./saucerswap.ts";
@@ -84,9 +84,10 @@ function treasurySpendingControl() {
 }
 
 async function run() {
-  const [amountInput, mode, ownerInput] = process.argv.slice(2);
+  const [amountInput, mode, ownerInput, ...extra] = process.argv.slice(2);
   const ledgerPath = process.env.CLADE_LEDGER_PATH ?? "data/ledger.sqlite";
   if (amountInput === "--reconcile") {
+    if (mode !== undefined) throw new Error("Usage: pnpm treasury --reconcile");
     const ledger = openLedger(ledgerPath, new Set(), new Set());
     try {
       ledger.recoverTreasuryAdvice();
@@ -107,14 +108,26 @@ async function run() {
     return;
   }
   if (amountInput === "--verify") {
-    if (!mode || !ownerInput) throw new Error("Usage: pnpm treasury --verify <transaction-hash> <treasury-address>");
-    console.log(JSON.stringify(await verifySwap(mode, getAddress(ownerInput)), null, 2));
+    const [flag, topic, sequence] = extra;
+    if (!mode || !ownerInput || (extra.length && (flag !== "--hcs" || !topic || !sequence || extra.length !== 3))) {
+      throw new Error("Usage: pnpm treasury --verify <transaction-hash> <treasury-address> [--hcs <topic> <sequence>]");
+    }
+    const evidence = await verifySwap(mode.toLowerCase(), getAddress(ownerInput));
+    if (topic && sequence) {
+      if (evidence.state !== "verified") throw new Error("A failed swap cannot have a verified treasury HCS publication");
+      const publication = await verifyTreasuryPublication(evidence, { topic, sequence });
+      console.log(JSON.stringify({ ...evidence, publication }, null, 2));
+    } else {
+      console.log(JSON.stringify(evidence, null, 2));
+    }
     return;
   }
   const amount = tinybars(amountInput, "HBAR tinybars");
-  if (mode !== "--quote" && mode !== "--simulate" && mode !== "--send") {
+  if ((mode !== "--quote" && mode !== "--simulate" && mode !== "--send") ||
+      extra.length || (mode === "--quote" ? ownerInput !== undefined : !ownerInput)) {
     throw new Error("Usage: pnpm treasury <tinybars> --quote | --simulate <treasury address> | --send <treasury address>");
   }
+  const owner = ownerInput ? getAddress(ownerInput) : undefined;
   const maximum = process.env.CLADE_TREASURY_MAX_NOTIONAL_TINYBAR;
   const execution = treasuryExecutionMode(
     mode === "--quote" ? "quote" : mode === "--simulate" ? "simulate" : "send",
@@ -132,7 +145,7 @@ async function run() {
   const quote = amounts[1];
   if (amounts[0] !== amount || !quote || amounts.length !== 2) throw new Error("Invalid SaucerSwap quote");
   const planView = { chainId: hederaTestnet.id, router, pool, inputTinybar: String(amount), quoteSauceAtomic: String(quote) };
-  if (mode === "--quote") {
+  if (!owner) {
     console.log(JSON.stringify(planView, null, 2));
     return;
   }
@@ -144,8 +157,6 @@ async function run() {
     });
   }
 
-  if (!ownerInput) throw new Error("Provide the treasury wallet address used for the simulation");
-  const owner = getAddress(ownerInput);
   const reserve = tinybars(process.env.CLADE_TREASURY_RESERVE_TINYBAR, "CLADE_TREASURY_RESERVE_TINYBAR");
   const fees = tinybars(process.env.CLADE_TREASURY_MAX_FEE_TINYBAR, "CLADE_TREASURY_MAX_FEE_TINYBAR");
   const minimumFloor = tinybars(process.env.CLADE_TREASURY_MIN_SAUCE_ATOMIC, "CLADE_TREASURY_MIN_SAUCE_ATOMIC");

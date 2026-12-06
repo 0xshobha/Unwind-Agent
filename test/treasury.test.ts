@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -7,6 +8,7 @@ import { decodePaymentSignatureHeader, encodePaymentRequiredHeader, encodePaymen
 import { PrivateKey, Transaction } from "@hiero-ledger/sdk";
 import { guardAdviceBudget, guardTreasurySwap, treasuryExecutionMode, treasuryGasBudget } from "../src/treasury-policy.ts";
 import { normalizeTransactionId, openLedger } from "../src/ledger.ts";
+import { verifyTreasuryPublication } from "../src/treasury-evidence.ts";
 import { collectVerifiedAdvice } from "../src/treasury-advice.ts";
 import { marketSource } from "../src/forecast.ts";
 
@@ -64,6 +66,38 @@ test("treasury rounds gas fees up to tinybars and reports separate cap and fundi
     estimatedFee: 2n, availableFee: 2n, shortfall: 0n, overFeeCap: true,
   });
   assert.throws(() => treasuryGasBudget({ ...input, gasPrice: 0n }), /valid Hedera gas estimate/);
+});
+
+test("treasury accepts only the HCS publication for the exact verified swap", async () => {
+  const swap = {
+    hash: `0x${"12".repeat(32)}`, transaction: "0.0.11-1796479543-123723679",
+    consensusTimestamp: "1796479547.337067097", treasury: "0.0.12", inputTinybar: "1000",
+    receivedSauceAtomic: "550", chargedFeeTinybar: "2",
+  };
+  const publication = { topic: "0.0.10", sequence: "9" };
+  const response = (patch: object = {}, sequence = 9) => async (url: URL | RequestInfo, init?: RequestInit) => {
+    assert.match(String(url), /\/topics\/0\.0\.10\/messages\/9$/);
+    assert.equal(init?.redirect, "error");
+    return Response.json({
+      topic_id: publication.topic, sequence_number: sequence, message: Buffer.from(
+        JSON.stringify({ v: 1, event: "TREASURY_SWAP", ...swap, ...patch }),
+      ).toString("base64"),
+    });
+  };
+  assert.deepEqual(await verifyTreasuryPublication(swap, publication, response()), publication);
+  await assert.rejects(verifyTreasuryPublication(swap, publication, response({ chargedFeeTinybar: "3" })), /does not match/);
+  await assert.rejects(verifyTreasuryPublication(swap, publication, response({ event: "DECISION" })), /does not match/);
+  await assert.rejects(verifyTreasuryPublication(swap, publication, response({}, 8)), /different treasury HCS message/);
+  await assert.rejects(verifyTreasuryPublication(swap, { ...publication, sequence: "0" }, response()), /positive message sequence/);
+});
+
+test("treasury rejects extra send arguments before making a request", () => {
+  const result = spawnSync(process.execPath, ["--experimental-strip-types", "src/treasury.ts",
+    "5000000", "--send", `0x${"12".repeat(20)}`, "--dry-run"], {
+    encoding: "utf8", timeout: 4000, env: { ...process.env, CLADE_HEDERA_RPC: "http://127.0.0.1:1" },
+  });
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /Usage: pnpm treasury/);
 });
 
 test("the paid decision and swap enter the HCS outbox once with all verified links", async () => {
