@@ -13,16 +13,52 @@ import { isEntityId } from "./token-report.ts";
 
 type CommerceEvidence = { wallet: string; forge: string };
 
-export async function verifyRelease(
-  base: string, quant: string, forge: string, tokenId: string, get = fetch, commerce?: CommerceEvidence,
-) {
+function releaseOrigin(base: string, requireHttps: boolean) {
   const origin = new URL(base);
   const loopback = ["127.0.0.1", "localhost", "[::1]"].includes(origin.hostname);
   if (origin.href !== `${origin.origin}/` || (origin.protocol !== "https:" &&
       (origin.protocol !== "http:" || !loopback))) {
     throw new Error("Use a bare HTTPS origin or loopback HTTP");
   }
-  if (commerce && (origin.protocol !== "https:" || loopback)) throw new Error("Public checkout evidence requires a non-loopback HTTPS origin");
+  if (requireHttps && (origin.protocol !== "https:" || loopback)) throw new Error("Public checkout evidence requires a non-loopback HTTPS origin");
+  return origin;
+}
+
+export async function verifyOutsidePurchase(base: string, seller: string, transaction: string, get = fetch) {
+  const origin = releaseOrigin(base, true);
+  if (!isEntityId(seller) || seller === "0.0.0") throw new Error("Use a nonzero Hedera seller account");
+  const tx = normalizeTransactionId(transaction);
+  const options = { redirect: "error", signal: AbortSignal.timeout(8_000) } as const;
+  const book = await get(new URL("/api/ledger", origin), options);
+  if (!book.ok) throw new Error(`Ledger returned HTTP ${book.status}`);
+  const snapshot: LedgerSnapshot = await book.json();
+  if (!Array.isArray(snapshot?.entries)) throw new Error("Invalid ledger entries");
+  const matches = snapshot.entries.filter((entry) => entry.transaction === tx);
+  const receipt = matches[0];
+  if (matches.length !== 1 || receipt?.kind !== "revenue" || receipt.classification !== "independent" ||
+      receipt.to !== seller || !receipt.consensusTimestamp || !isEntityId(receipt.from) ||
+      receipt.from === seller || receipt.from === "0.0.0" || typeof receipt.amountTinybar !== "string" ||
+      !/^[1-9]\d{0,17}$/.test(receipt.amountTinybar)) {
+    throw new Error("The transaction is missing from verified independent revenue for this seller");
+  }
+  const transfer = await get(`${testnetMirror}/transactions/${tx}`, {
+    ...options, signal: AbortSignal.timeout(8_000),
+  });
+  if (!transfer.ok) throw new Error(`Mirror Node returned HTTP ${transfer.status}`);
+  if (verifyTransfer(await transfer.json(), receipt) !== receipt.consensusTimestamp) {
+    throw new Error("The seller receipt does not match Hedera Mirror Node");
+  }
+  return {
+    origin: origin.origin, transaction: tx, buyer: receipt.from, seller: receipt.to,
+    amountTinybar: receipt.amountTinybar, consensusTimestamp: receipt.consensusTimestamp,
+    classification: receipt.classification,
+  };
+}
+
+export async function verifyRelease(
+  base: string, quant: string, forge: string, tokenId: string, get = fetch, commerce?: CommerceEvidence,
+) {
+  const origin = releaseOrigin(base, Boolean(commerce));
   if (![quant, forge, tokenId].every((id) => isEntityId(id) && id !== "0.0.0") || quant === forge) {
     throw new Error("Use distinct nonzero Quant and Forge accounts and a Hedera token ID");
   }
@@ -285,15 +321,23 @@ export async function verifyRelease(
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try {
     const { positionals, values } = parseArgs({ allowPositionals: true,
-      options: { "wallet-settlement": { type: "string" }, "forge-settlement": { type: "string" } },
+      options: { "wallet-settlement": { type: "string" }, "forge-settlement": { type: "string" },
+        "outside-settlement": { type: "string" } },
     });
     const [base, quant, forge, tokenId = "0.0.1183558", extra] = positionals;
-    const { "wallet-settlement": wallet, "forge-settlement": outside } = values;
-    if (!base || !quant || !forge || extra || Boolean(wallet) !== Boolean(outside) || wallet === "" || outside === "") {
-      throw new Error("Usage: pnpm release:verify <origin> <quant-account> <forge-account> [token-id] [--wallet-settlement <tx> --forge-settlement <tx>]");
+    const { "wallet-settlement": wallet, "forge-settlement": outside, "outside-settlement": firstSale } = values;
+    if (firstSale !== undefined) {
+      if (!base || !quant || !firstSale || positionals.length !== 2 || wallet !== undefined || outside !== undefined) {
+        throw new Error("Usage: pnpm release:verify <origin> <seller-account> --outside-settlement <tx>");
+      }
+      console.log(JSON.stringify(await verifyOutsidePurchase(base, quant, firstSale), null, 2));
+    } else {
+      if (!base || !quant || !forge || extra || Boolean(wallet) !== Boolean(outside) || wallet === "" || outside === "") {
+        throw new Error("Usage: pnpm release:verify <origin> <quant-account> <forge-account> [token-id] [--wallet-settlement <tx> --forge-settlement <tx>]");
+      }
+      const commerce = wallet && outside ? { wallet, forge: outside } : undefined;
+      console.log(JSON.stringify(await verifyRelease(base, quant, forge, tokenId, fetch, commerce), null, 2));
     }
-    const commerce = wallet && outside ? { wallet, forge: outside } : undefined;
-    console.log(JSON.stringify(await verifyRelease(base, quant, forge, tokenId, fetch, commerce), null, 2));
   } catch (error) {
     console.error(error instanceof Error ? error.message : "Clade release check failed");
     process.exitCode = 1;

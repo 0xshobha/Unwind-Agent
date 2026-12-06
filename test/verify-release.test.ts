@@ -5,7 +5,7 @@ import { encodePaymentRequiredHeader } from "@x402/core/http";
 import type { EpochDecision, FleetBirth, FleetRetirement, LedgerEntry } from "../src/contracts.ts";
 import { gradeForecast, marketSource, skillFromBrier } from "../src/forecast.ts";
 import { ledgerCsv } from "../src/ledger-csv.ts";
-import { verifyRelease } from "../src/verify-release.ts";
+import { verifyOutsidePurchase, verifyRelease } from "../src/verify-release.ts";
 
 test("release verification checks the hosted quote, persisted epoch commitment and recent settlement evidence", async () => {
   const origin = "https://clade.example";
@@ -204,4 +204,41 @@ test("release verification checks the hosted quote, persisted epoch commitment a
   wrongDeathMessage = false;
   wrongHistoricalDigest = true;
   await assert.rejects(check(), /saved epoch JSON does not match its HCS commitment/);
+});
+
+test("a first outside sale requires a unique independent receipt and a matching Mirror Node transfer", async () => {
+  const origin = "https://clade.example";
+  const receipt: LedgerEntry = {
+    transaction: "0.0.3-1796458561-908000387", from: "0.0.13", to: "0.0.11", amountTinybar: "5000000",
+    kind: "revenue", classification: "independent", consensusTimestamp: "1796458572.065428595",
+  };
+  let entries = [receipt];
+  let mirrorReads = 0;
+  let credit = 5000000;
+  const get: typeof fetch = async (input, init) => {
+    assert.equal(init?.redirect, "error");
+    if (String(input) === origin + "/api/ledger") return Response.json({ entries });
+    assert.equal(String(input), `https://testnet.mirrornode.hedera.com/api/v1/transactions/${receipt.transaction}`);
+    mirrorReads++;
+    return Response.json({ transactions: [{
+      transaction_id: receipt.transaction, result: "SUCCESS", name: "CRYPTOTRANSFER", scheduled: false,
+      nonce: 0, consensus_timestamp: receipt.consensusTimestamp, token_transfers: [], nft_transfers: [],
+      transfers: [
+        { account: receipt.from, amount: -5000000, is_approval: false },
+        { account: receipt.to, amount: credit, is_approval: false },
+      ],
+    }] });
+  };
+  assert.deepEqual(await verifyOutsidePurchase(origin, receipt.to, "0.0.3@1796458561.908000387", get), {
+    origin, transaction: receipt.transaction, buyer: receipt.from, seller: receipt.to,
+    amountTinybar: receipt.amountTinybar, consensusTimestamp: receipt.consensusTimestamp, classification: "independent",
+  });
+  entries = [{ ...receipt, classification: "team" }];
+  await assert.rejects(verifyOutsidePurchase(origin, receipt.to, receipt.transaction, get), /independent revenue/);
+  entries = [receipt, receipt];
+  await assert.rejects(verifyOutsidePurchase(origin, receipt.to, receipt.transaction, get), /independent revenue/);
+  assert.equal(mirrorReads, 1);
+  entries = [receipt];
+  credit = 4999999;
+  await assert.rejects(verifyOutsidePurchase(origin, receipt.to, receipt.transaction, get), /does not match Hedera/);
 });
