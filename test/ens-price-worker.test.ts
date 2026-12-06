@@ -1,10 +1,39 @@
 import assert from "node:assert/strict";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
+import { parseEnv } from "node:util";
 import { TransactionNotFoundError, TransactionReceiptNotFoundError, keccak256, parseTransaction, type Hex } from "viem";
 import { generatePrivateKey } from "viem/accounts";
-import { ensPriceDelegates, runEnsPriceCycle } from "../src/ens-price.ts";
+import { ensPriceDelegates, ensureEnsPriceDelegate, runEnsPriceCycle } from "../src/ens-price.ts";
 import { openLedger } from "../src/ledger.ts";
 import { epochSeconds, selectEpoch } from "../src/selector.ts";
+
+test("ENS delegate setup can add Forge without replacing Quant and reuses its saved key on retry", async () => {
+  const temp = await mkdtemp(join(tmpdir(), "clade-delegates-"));
+  const path = join(temp, ".env");
+  const key = "CLADE_ENS_PRICE_DELEGATES";
+  const prior = process.env[key];
+  const quantResolver = "0x1111111111111111111111111111111111111111";
+  const forgeResolver = "0x2222222222222222222222222222222222222222";
+  try {
+    await writeFile(path, `# setup\n${key}=\n`, { mode: 0o600 });
+    const quant = await ensureEnsPriceDelegate("quant", quantResolver, path);
+    const forge = await ensureEnsPriceDelegate("forge", forgeResolver, path);
+    assert.notEqual(quant.address, forge.address);
+    assert.equal((await ensureEnsPriceDelegate("forge", forgeResolver, path)).address, forge.address);
+    await assert.rejects(ensureEnsPriceDelegate("forge", quantResolver, path), /different resolver/);
+    const envText = await readFile(path, "utf8");
+    assert.ok(envText.startsWith("# setup\n"));
+    const roster = ensPriceDelegates(parseEnv(envText)[key]!);
+    assert.deepEqual(roster.map(({ label, delegate }) => [label, delegate]), [["quant", quant.address], ["forge", forge.address]]);
+  } finally {
+    if (prior === undefined) delete process.env[key];
+    else process.env[key] = prior;
+    await rm(temp, { recursive: true, force: true });
+  }
+});
 
 test("ENS automation persists signed bytes before relay and recovers one finalized PRICE publication", async () => {
   const state = openLedger(":memory:", new Set(), new Set());

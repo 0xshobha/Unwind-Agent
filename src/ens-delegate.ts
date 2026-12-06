@@ -10,12 +10,13 @@ import {
   BaseError, createWalletClient, encodeFunctionData, getAddress, http, keccak256, parseAbi, parseEther, toHex,
   type Hex,
 } from "viem";
-import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
+import { privateKeyToAccount } from "viem/accounts";
 import { sepolia } from "viem/chains";
 import { packetToBytes } from "viem/ens";
 import { networkClient, universalResolver } from "./ens.ts";
 import { resolverRole } from "./ens-v2.ts";
-import { setEnvValues, storeGeneratedSecrets } from "./env-file.ts";
+import { ensureEnsPriceDelegate } from "./ens-price.ts";
+import { setEnvValues } from "./env-file.ts";
 
 const resolverAbi = parseAbi([
   "function setText(bytes name, string key, string value)",
@@ -41,7 +42,7 @@ async function delegate() {
   const resolverValue = process.env[label === "quant" ? "CLADE_ENS_QUANT_RESOLVER" : "CLADE_ENS_FORGE_RESOLVER"];
   const otherValue = process.env[label === "quant" ? "CLADE_ENS_FORGE_RESOLVER" : "CLADE_ENS_QUANT_RESOLVER"];
   const adminKey = process.env.CLADE_SEPOLIA_PRIVATE_KEY?.trim();
-  if (!root || !resolverValue || !otherValue || !adminKey) throw new Error("Run pnpm ens:setup first (needs CLADE_ENS_ROOT, both resolvers and CLADE_SEPOLIA_PRIVATE_KEY)");
+  if (!root || !resolverValue || !otherValue) throw new Error("Run pnpm ens:setup first (needs CLADE_ENS_ROOT and both resolvers)");
   const resolver = getAddress(resolverValue);
   const other = getAddress(otherValue);
   const name = `${label}.${root}`;
@@ -51,25 +52,23 @@ async function delegate() {
   const client = networkClient();
   if (await client.getChainId() !== sepolia.id) throw new Error("CLADE_SEPOLIA_RPC must be Sepolia");
   // Only the record value this agent already publishes, so the proof write changes nothing a buyer relies on.
-  const currentPrice = await client.getEnsText({ name, key: priceKey, universalResolverAddress: universalResolver });
+  const lookup = { name, universalResolverAddress: universalResolver, strict: true } as const;
+  const [currentPrice, resolved] = await Promise.all([
+    client.getEnsText({ ...lookup, key: priceKey }), client.getEnsResolver(lookup),
+  ]);
+  if (resolved !== resolver || resolver === other) throw new Error("Use distinct resolvers and the agent's current ENS resolver");
   if (!currentPrice || !/^[1-9]\d{0,17}$/.test(currentPrice)) throw new Error(`${name} has no valid ${priceKey} record`);
   if (!values.send) {
     console.log(JSON.stringify({ name, resolver, grant: { resource: priceKey, role: "ROLE_SET_TEXT" }, fundEth: "0.01", currentPrice }, null, 2));
     return;
   }
 
+  if (!adminKey) throw new Error("Set CLADE_SEPOLIA_PRIVATE_KEY to the resolver admin for --send");
   const admin = privateKeyToAccount(adminKey as Hex);
   const adminWallet = createWalletClient({ chain: sepolia, account: admin, transport: http(process.env.CLADE_SEPOLIA_RPC, { timeout: 15_000 }) });
   // Reuse this agent's delegate if an earlier run already created it; otherwise create and store one first,
   // so a later failure never loses a funded wallet.
-  const existing = process.env.CLADE_ENS_PRICE_DELEGATES?.trim()
-    ? (JSON.parse(process.env.CLADE_ENS_PRICE_DELEGATES) as { label: string; resolver: string; privateKey: Hex }[]) : [];
-  if (existing.length && !existing.some((entry) => entry.label === label)) throw new Error("CLADE_ENS_PRICE_DELEGATES holds another agent's delegate");
-  const found = existing.find((entry) => entry.label === label);
-  if (found && getAddress(found.resolver) !== resolver) throw new Error("Stored delegate points at a different resolver");
-  const delegateKey = found?.privateKey ?? generatePrivateKey();
-  if (!found) await storeGeneratedSecrets({ CLADE_ENS_PRICE_DELEGATES: JSON.stringify([{ label, resolver, privateKey: delegateKey }]) });
-  const delegateAccount = privateKeyToAccount(delegateKey);
+  const delegateAccount = await ensureEnsPriceDelegate(label, resolver);
   const proof: Record<string, unknown> = { name, resolver, delegate: delegateAccount.address };
 
   if (await client.getBalance({ address: delegateAccount.address }) < parseEther("0.005")) {
@@ -108,7 +107,7 @@ async function delegate() {
   if (proof.forbiddenEndpointWrite === "NOT REJECTED" || proof.forbiddenOtherAgentWrite === "NOT REJECTED") {
     throw new Error(`The delegate is broader than intended: ${JSON.stringify(proof)}`);
   }
-  await setEnvValues({ CLADE_ENS_PRICE_MAX_FEE_WEI: "1000000000000000" });
+  if (!process.env.CLADE_ENS_PRICE_MAX_FEE_WEI) await setEnvValues({ CLADE_ENS_PRICE_MAX_FEE_WEI: "1000000000000000" });
   console.log(JSON.stringify(proof, null, 2));
   console.log("Updated .env: CLADE_ENS_PRICE_DELEGATES (key, not printed) and CLADE_ENS_PRICE_MAX_FEE_WEI");
 }

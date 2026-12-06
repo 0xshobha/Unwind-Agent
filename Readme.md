@@ -25,7 +25,7 @@ Everything below runs against Hedera testnet (payments, accounts, HCS, SaucerSwa
 | `pnpm fleet:add-quants quant-alder:4500000 quant-birch:8000000 --send` | Two more genesis Quants (builder funded, recorded as BOOTSTRAP) |
 | `pnpm identity:register <endpoint> <wallet> --agent quant --send` | ERC-8004 identity on Hedera (repeat for forge) |
 | `pnpm ens:setup clade.eth --send` | ENSv2 namespace, one resolver per agent, records written in the same transaction |
-| `pnpm ens:delegate quant --send` | Scoped price-only ENS delegate |
+| `pnpm ens:delegate quant --send` and `pnpm ens:delegate forge --send` | Separate scoped price-only ENS delegates on Sepolia |
 | `pnpm control create` | HCS kill-switch topic |
 | `pnpm treasury:setup 25 --send` | Treasurer account plus audit topic. Swaps stay in dry run until `CLADE_TREASURY_DRY_RUN=false` |
 | `pnpm governance:setup --send` | Bloxchain governed account: only `UserRegistry.register` is allowed, with separate requester and approver roles and a 1 day time lock |
@@ -50,7 +50,7 @@ The dashboard's token report also takes HashPack payments from any visitor.
 
 ## Local build
 
-Clade uses Next.js App Router, React and TypeScript for the dashboard, and Express for x402, Hedera queries and the SQLite ledger. The production build serves both from the same origin. Token-control reports use live Hedera testnet Mirror Node data. Reports identify token controls such as pause, freeze, and supply keys and include the source URL. The architecture below describes the broader Clade proposal. A signed team purchase, paid Forge inference, and HCS receipt publication are verified on Hedera testnet. The independent-buyer sale, live ENS setup, treasury swap, and live governance verification remain open.
+Clade uses Next.js App Router, React and TypeScript for the dashboard, and Express for x402, Hedera queries and the SQLite ledger. The production build serves both from the same origin. Token-control reports use live Hedera testnet Mirror Node data. Reports identify token controls such as pause, freeze, and supply keys and include the source URL. The architecture below describes the broader Clade proposal. The team has verified x402 settlement, paid Forge inference, HCS receipt publication, ERC-8004 identity, an ENS-routed purchase, and an operator-initiated SaucerSwap trade on testnet. The Sepolia Bloxchain account has a time-locked registration request and a reverted disallowed operation. See [VERIFICATION.md](VERIFICATION.md) for receipts. Independent revenue, a paid-advice treasury execution, and completion of the governed registration remain open.
 
 Requires Node 22 and pnpm 10.34.5.
 
@@ -216,9 +216,9 @@ After recording a Hedera retirement, set `CLADE_ENS_ROOT` and `CLADE_ENS_USER_RE
 
 ### Governed ENS births
 
-Use an official Sepolia Bloxchain BasicAccount clone with a configured requester role and the Clade UserRegistry as the only target allowed for `register(string,address,address,address,uint256,uint64)`. Set `CLADE_BLOX_ACCOUNT`, `CLADE_BLOX_REQUESTER`, `CLADE_BLOX_OPERATION_TYPE` and `CLADE_ENS_USER_REGISTRY`. Run `pnpm governance:register <agent-label> <owner-address> <resolver-address>` to validate the whitelist and simulate the time-locked registration request. `--send` uses the configured testnet requester key and reads the request ID from the mined Bloxchain receipt. [Official Bloxchain SDK](https://github.com/PracticalParticle/Bloxchain-Protocol)
+Use an official Sepolia Bloxchain BasicAccount clone with a configured requester role and the Clade UserRegistry as the only target allowed for `register(string,address,address,address,uint256,uint64)`. Set `CLADE_BLOX_ACCOUNT`, `CLADE_BLOX_REQUESTER`, `CLADE_BLOX_OPERATION_TYPE` and `CLADE_ENS_USER_REGISTRY`. Run `pnpm governance:register <agent-label> <owner-address> <resolver-address>` to validate the whitelist and simulate both the ENS registration and the time-locked request. `--send` uses the configured testnet requester key and reads the request ID from the mined Bloxchain receipt. [Official Bloxchain SDK](https://github.com/PracticalParticle/Bloxchain-Protocol)
 
-Run `pnpm governance:approve <request-id> <agent-label> <owner-address> <resolver-address>` to check that the on-chain request matches the intended name, owner, resolver, and zero-value call policy. Before the release time it reports `held`. After release, set `CLADE_BLOX_APPROVER` to a separate authorized wallet. The command simulates the approval and prints unsigned calldata for that wallet. After the operator signs and submits it on Sepolia, rerun the command to check Bloxchain's completed state and the registry's owner and resolver. Run `pnpm governance:verify <request-hash> <agent-label> <owner-address> <resolver-address> [approval-hash]` to recover the request details from its receipt. Including the approval hash verifies the approver, release time, execution event, and current ENS owner and resolver. Save both explorer links with the demo evidence. [Bloxchain time-delay workflow](https://github.com/PracticalParticle/Bloxchain-Protocol/blob/main/TECHNICAL_OVERVIEW.md#51-time-delay-workflow)
+Run `pnpm governance:approve <request-id> <agent-label> <owner-address> <resolver-address>` to check that the on-chain request matches the intended name, owner, resolver, and zero-value call policy. Before the release time it reports `held`. After release, set `CLADE_BLOX_APPROVER` to a separate authorized wallet. The command simulates the exact ENS registry call from the governed account before simulating approval and printing unsigned calldata for that wallet. After the operator signs and submits it on Sepolia, rerun the command to check Bloxchain's completed state and the registry's owner and resolver. Run `pnpm governance:verify <request-hash> <agent-label> <owner-address> <resolver-address> [approval-hash]` to recover the request details from its receipt. Including the approval hash verifies the approver, release time, execution event, and current ENS owner and resolver. Save both explorer links with the demo evidence. [Bloxchain time-delay workflow](https://github.com/PracticalParticle/Bloxchain-Protocol/blob/main/TECHNICAL_OVERVIEW.md#51-time-delay-workflow)
 
 ### Treasury dry run and limits
 
@@ -462,7 +462,7 @@ The runtime uses TypeScript, Express 5, SQLite, `@x402/*`, `@hiero-ledger/sdk`, 
 
 - **Team funds.** The verified rehearsal records show the initial funding, payment wallets and classified team purchases. The live ledger only counts independently attributed, Mirror Node-verified settlements as external revenue.
 - **Testnet pricing.** The treasury uses SaucerSwap testnet liquidity and applies its reserve, fee, and slippage limits. Forecast grades use the public Kraken HBAR/USD reference.
-- **Operator keys.** Hosted Quant processes hold separate testnet signing keys for Forge payments. The proposed ENS namespace and its governance roles still need live setup.
+- **Operator keys.** Hosted Quant processes hold separate testnet signing keys for Forge payments. The Sepolia ENS namespace and Bloxchain requester and approver roles are documented in [VERIFICATION.md](VERIFICATION.md).
 - **Skill grading.** The dashboard pairs each Brier-derived skill score with its graded forecast count.
 - **Inference.** Quant pays Forge in testnet HBAR. Forge enforces a daily limit on requests to the configured model provider.
 

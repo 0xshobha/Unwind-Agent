@@ -1,7 +1,7 @@
 import { pathToFileURL } from "node:url";
 import official from "@bloxchain/contracts/official-deployed-addresses.json" with { type: "json" };
 import { BasicFactory, GuardController, SecureOwnable, getOfficialBasicMint, resolveOfficialNetwork, TxStatus, type TxRecord } from "@bloxchain/sdk";
-import { concatHex, createPublicClient, createWalletClient, decodeFunctionData, encodeFunctionData, getAddress, http, isHash, isHex, parseAbi, parseEventLogs, size, sliceHex, toFunctionSelector, zeroAddress, type Address, type Hex, type Transaction, type TransactionReceipt } from "viem";
+import { concatHex, createPublicClient, createWalletClient, decodeFunctionData, decodeFunctionResult, encodeFunctionData, getAddress, http, isHash, isHex, parseAbi, parseEventLogs, size, sliceHex, toFunctionSelector, zeroAddress, type Address, type Hex, type Transaction, type TransactionReceipt } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import { sepolia } from "viem/chains";
 
@@ -69,6 +69,20 @@ export function assertRegistryWhitelist(targets: Address[], registry: Address) {
   }
 }
 
+export async function simulateEnsRegistration(
+  call: (input: { account: Address; to: Address; data: Hex }) => Promise<{ data?: Hex }>,
+  account: Address, registry: Address, parameters: Hex,
+) {
+  try {
+    const { data } = await call({ account, to: registry, data: concatHex([registrationSelector, parameters]) });
+    if (!data || decodeFunctionResult({ abi: registryAbi, functionName: "register", data }) === 0n) {
+      throw new Error("ENS registry did not return a subname token ID");
+    }
+  } catch (cause) {
+    throw new Error("The configured ENS registry did not accept the registration from the Bloxchain account", { cause });
+  }
+}
+
 export function inspectRegistration(record: TxRecord, expected: {
   id: bigint; label: string; owner: Address; resolver: Address; registry: Address; requester: Address; operation: Hex;
 }, chainTime: bigint) {
@@ -132,6 +146,7 @@ async function register(args: string[]) {
   if (delay >= registrationLifetime) throw new Error("The Bloxchain release time must precede the ENS registration expiry");
   const call = registrationCall(label, getAddress(owner), getAddress(resolver), block.timestamp);
   assertRegistryWhitelist(await controller.getFunctionWhitelistTargets(call.selector), registry);
+  await simulateEnsRegistration(client.call, account, registry, call.parameters);
 
   const execution = [registry, 0n, call.selector, call.parameters, registrationGas, operationType] as const;
   const simulation = await client.simulateContract({
@@ -251,6 +266,8 @@ async function approve(args: string[]) {
 
   const sender = getAddress(setting("CLADE_BLOX_APPROVER"));
   if (sender === requester || sender === zeroAddress) throw new Error("Use an approver wallet separate from the requester");
+  // The outer approval can return an ID even when the target call fails.
+  await simulateEnsRegistration(client.call, account, registry, record.params.executionParams);
   const execution = [id] as const;
   const simulation = await client.simulateContract({
     account: sender, address: account, abi: executionAbi, functionName: "approveTimeLockExecution", args: execution,

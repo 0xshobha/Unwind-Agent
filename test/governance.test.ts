@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { TxStatus, type TxRecord } from "@bloxchain/sdk";
-import { decodeAbiParameters, encodeAbiParameters, encodeEventTopics, parseAbi, parseAbiParameters, toFunctionSelector, zeroAddress, zeroHash } from "viem";
-import { assertRegistryWhitelist, governedReceiptId, inspectRegistration, registrationCall } from "../src/governance.ts";
+import { concatHex, decodeAbiParameters, encodeAbiParameters, encodeEventTopics, parseAbi, parseAbiParameters, toFunctionSelector, zeroAddress, zeroHash } from "viem";
+import { assertRegistryWhitelist, governedReceiptId, inspectRegistration, registrationCall, simulateEnsRegistration } from "../src/governance.ts";
 
 const owner = "0x1111111111111111111111111111111111111111";
 const resolver = "0x2222222222222222222222222222222222222222";
@@ -36,6 +36,20 @@ const record: TxRecord = {
   message: zeroHash, resultHash: zeroHash,
   payment: { recipient: zeroAddress, nativeTokenAmount: 0n, erc20TokenAddress: zeroAddress, erc20TokenAmount: 0n },
 };
+
+test("governance requires the exact ENS registry call to succeed as the Bloxchain account", async () => {
+  const account = "0x5555555555555555555555555555555555555555";
+  await simulateEnsRegistration(async (request) => {
+    assert.deepEqual(request, { account, to: registry, data: concatHex([call.selector, call.parameters]) });
+    return { data: encodeAbiParameters(parseAbiParameters("uint256"), [42n]) };
+  }, account, registry, call.parameters);
+  await assert.rejects(simulateEnsRegistration(async () => {
+    throw new Error("The registry rejected the registration");
+  }, account, registry, call.parameters), /ENS registry did not accept/);
+  await assert.rejects(simulateEnsRegistration(
+    async () => ({ data: "0x" }), account, registry, call.parameters,
+  ), /ENS registry did not accept/);
+});
 
 test("governed approvals use the chain release boundary and current Bloxchain status", () => {
   assert.equal(inspectRegistration(record, expected, 1_899n).state, "held");

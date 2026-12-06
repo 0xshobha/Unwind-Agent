@@ -1,11 +1,12 @@
 import { pathToFileURL } from "node:url";
 import { BaseError, TransactionNotFoundError, TransactionReceiptNotFoundError, encodeFunctionData, getAddress, isHash, isHex,
   keccak256, parseAbi, parseTransaction, toHex, type Address, type Hash, type Hex } from "viem";
-import { privateKeyToAccount } from "viem/accounts";
+import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import type { EpochDecision } from "./contracts.ts";
 import { sepolia } from "viem/chains";
 import { packetToBytes } from "viem/ens";
 import { getAgentName, networkClient, universalResolver, validPrice } from "./ens.ts";
+import { updateGeneratedSecret } from "./env-file.ts";
 import { openLedger } from "./ledger.ts";
 import { epochSeconds } from "./selector.ts";
 
@@ -109,6 +110,22 @@ export function ensPriceDelegates(raw: string) {
     delegates.add(signer.address);
     return { label, resolver: address, delegate: signer.address, signer };
   });
+}
+
+export async function ensureEnsPriceDelegate(label: string, resolver: Address, path?: string) {
+  const raw = await updateGeneratedSecret("CLADE_ENS_PRICE_DELEGATES", (current) => {
+    const existing = current ? ensPriceDelegates(current) : [];
+    const found = existing.find((entry) => entry.label === label);
+    if (found) {
+      if (found.resolver !== resolver) throw new Error("Stored delegate points at a different resolver");
+      return current!;
+    }
+    const entries = current ? JSON.parse(current) as unknown[] : [];
+    const next = JSON.stringify([...entries, { label, resolver, privateKey: generatePrivateKey() }]);
+    ensPriceDelegates(next);
+    return next;
+  }, path);
+  return ensPriceDelegates(raw).find((entry) => entry.label === label)!.signer;
 }
 
 export const ensPriceWindowOpen = (epoch: number, now = BigInt(Math.floor(Date.now() / 1000))) =>
