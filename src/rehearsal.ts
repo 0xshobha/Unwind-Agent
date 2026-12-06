@@ -87,12 +87,22 @@ async function run() {
   const url = (port: number) => `http://127.0.0.1:${port}`;
   const loopbackOrigin = new URL(url(quantPort));
   const cap = 1_000_000n;
-  const additions = hosted ? additionalQuants(process.env.CLADE_ADDITIONAL_QUANTS, new Set([payer, quant.id, forge.id])) : [];
   const additionalApps = new Map<string, Awaited<ReturnType<typeof createCladeService>>["app"]>();
   const selectorPath = join(directory, "selector.sqlite");
-  const selector = hosted ? openLedger(selectorPath, new Set(), new Set()) : undefined;
-  const retired = selector?.retiredAccounts() ?? [];
-  selector?.close();
+  const { additions, retired } = (() => {
+    if (!hosted) return { additions: [], retired: [] };
+    const selector = openLedger(selectorPath, new Set(), new Set());
+    try {
+      return {
+        additions: additionalQuants(
+          process.env.CLADE_ADDITIONAL_QUANTS, new Set([payer, quant.id, forge.id]), selector.hostedQuantBirthPrice,
+        ),
+        retired: selector.retiredAccounts(),
+      };
+    } finally {
+      selector.close();
+    }
+  })();
   const retiredLabels = new Set(retired.map(({ label }) => label));
   const retiredAccounts = new Set(retired.map(({ account }) => account));
   if (additions.some(({ label, account }) => retiredLabels.has(label) || retiredAccounts.has(account))) {

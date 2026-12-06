@@ -17,36 +17,49 @@ export function checkBirthFunding(decision: EpochDecision, balance: bigint) {
   return child;
 }
 
-export function readBirthEvidence(record: unknown, birth: Pick<FleetBirth, "parent" | "transaction" | "seedTinybar">) {
-  if (!record || typeof record !== "object" || !("transactions" in record) || !Array.isArray(record.transactions)) return;
+function readAccountCreation(record: unknown, payer: string, transaction: string, seedTinybar: string) {
+  if (!record || typeof record !== "object" || !("transactions" in record) || !Array.isArray(record.transactions) ||
+      !transaction.startsWith(`${payer}-`) || !/^[1-9]\d{0,17}$/.test(seedTinybar)) return;
+  const seed = BigInt(seedTinybar);
   for (const item of record.transactions) {
-    if (item?.transaction_id !== birth.transaction || item.result !== "SUCCESS" || item.name !== "CRYPTOCREATEACCOUNT" ||
+    if (item?.transaction_id !== transaction || item.result !== "SUCCESS" || item.name !== "CRYPTOCREATEACCOUNT" ||
         item.nonce !== 0 || item.scheduled !== false || typeof item.entity_id !== "string" ||
-        !isEntityId(item.entity_id) || item.entity_id === "0.0.0" || !birth.transaction.startsWith(`${birth.parent}-`) ||
+        !isEntityId(item.entity_id) || item.entity_id === "0.0.0" || item.entity_id === payer ||
         typeof item.consensus_timestamp !== "string" || !/^\d{1,12}\.\d{9}$/.test(item.consensus_timestamp) ||
-        !Array.isArray(item.transfers)) continue;
-    const deposit = item.transfers.filter((transfer: { account?: string } | null) => transfer?.account === item.entity_id);
-    if (deposit.length === 1 && Number.isSafeInteger(deposit[0].amount) && BigInt(deposit[0].amount) === BigInt(birth.seedTinybar)) {
-      return { account: item.entity_id as string, timestamp: item.consensus_timestamp as string };
+        !Number.isSafeInteger(item.charged_tx_fee) || item.charged_tx_fee < 0 || !Array.isArray(item.transfers) ||
+        item.transfers.some((entry: { is_approval?: boolean; amount?: number } | null) =>
+          !entry || entry.is_approval !== false || !Number.isSafeInteger(entry.amount))) continue;
+
+    const deposits = item.transfers.filter((entry: { account?: string }) => entry.account === item.entity_id);
+    const debits = item.transfers.filter((entry: { account?: string }) => entry.account === payer);
+    const fee = BigInt(item.charged_tx_fee);
+    if (deposits.length === 1 && debits.length === 1 &&
+        BigInt(deposits[0].amount) === seed && BigInt(debits[0].amount) === -(seed + fee)) {
+      return { account: item.entity_id as string, timestamp: item.consensus_timestamp as string, fee };
     }
   }
 }
 
+export function readBirthEvidence(record: unknown, birth: Pick<FleetBirth, "parent" | "transaction" | "seedTinybar">) {
+  const proof = readAccountCreation(record, birth.parent, birth.transaction, birth.seedTinybar);
+  if (!proof || proof.fee > birthFeeCap) return;
+  return { account: proof.account, timestamp: proof.timestamp };
+}
+
+export function matchesChildAccount(
+  account: { account?: string; created_timestamp?: string; evm_address?: string }, expectedAccount: string,
+  timestamp: string, wallet: string,
+) {
+  return account.account === expectedAccount && account.created_timestamp === timestamp &&
+    account.evm_address?.toLowerCase() === wallet.toLowerCase();
+}
+
 export function readBootstrapEvidence(
-  record: { transactions?: unknown[] }, account: { account?: string; created_timestamp?: string },
+  record: unknown, account: { account?: string; created_timestamp?: string },
   input: Omit<FleetBootstrap, "consensusTimestamp" | "feeTinybar">,
 ): FleetBootstrap | undefined {
-  const proof = readBirthEvidence(record, { ...input, parent: input.payer });
+  const proof = readAccountCreation(record, input.payer, input.transaction, input.seedTinybar);
   if (!proof || proof.account !== input.account || account.account !== input.account ||
-      account.created_timestamp !== proof.timestamp || input.payer === input.account) return;
-  const item = record.transactions?.find((item): item is {
-    consensus_timestamp: string; transaction_id: string; charged_tx_fee: number;
-    transfers: { account: string; amount: number; is_approval: boolean }[];
-  } => Boolean(item && typeof item === "object" && "consensus_timestamp" in item && item.consensus_timestamp === proof.timestamp &&
-    "transaction_id" in item && item.transaction_id === input.transaction));
-  if (!item || !Number.isSafeInteger(item.charged_tx_fee) || item.charged_tx_fee < 0 || !Array.isArray(item.transfers) ||
-      item.transfers.some((entry) => !entry || entry.is_approval !== false || !Number.isSafeInteger(entry.amount))) return;
-  const debit = item.transfers.filter((entry) => entry.account === input.payer);
-  if (debit.length !== 1 || -BigInt(debit[0]!.amount) !== BigInt(input.seedTinybar) + BigInt(item.charged_tx_fee)) return;
-  return { ...input, consensusTimestamp: proof.timestamp, feeTinybar: String(item.charged_tx_fee) };
+      account.created_timestamp !== proof.timestamp) return;
+  return { ...input, consensusTimestamp: proof.timestamp, feeTinybar: String(proof.fee) };
 }
