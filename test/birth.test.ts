@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { Client, PrivateKey, TopicMessageSubmitTransaction, Transaction } from "@hiero-ledger/sdk";
-import { birthFeeCap, checkBirthFunding, readBirthEvidence, readBootstrapEvidence } from "../src/birth-policy.ts";
+import { birthFeeCap, checkBirthFunding, matchesChildAccount, readBirthEvidence, readBootstrapEvidence } from "../src/birth-policy.ts";
 import type { EpochDecision } from "../src/contracts.ts";
 import { openLedger } from "../src/ledger.ts";
+import { additionalQuants } from "../src/fleet-config.ts";
 
 const plan = {
   epoch: 100, label: "quant-c", parent: "0.0.71", wallet: "0x1234567890123456789012345678901234567890",
@@ -33,12 +34,46 @@ test("a birth requires verified earnings and enough balance to preserve runway a
 test("child creation evidence binds the parent transaction, child account and seed", () => {
   const tx = {
     transaction_id: plan.transaction, name: "CRYPTOCREATEACCOUNT", result: "SUCCESS", nonce: 0, scheduled: false,
-    entity_id: account, consensus_timestamp: timestamp, transfers: [{ account, amount: 400_000_000 }],
+    entity_id: account, consensus_timestamp: timestamp, charged_tx_fee: 123,
+    transfers: [{ account, amount: 400_000_000, is_approval: false },
+      { account: plan.parent, amount: -400_000_123, is_approval: false }],
   };
   assert.deepEqual(readBirthEvidence({ transactions: [tx] }, plan), { account, timestamp });
   assert.equal(readBirthEvidence({ transactions: [{ ...tx, result: "INSUFFICIENT_TX_FEE" }] }, plan), undefined);
   assert.equal(readBirthEvidence({ transactions: [tx] }, { ...plan, parent: "0.0.75" }), undefined);
   assert.equal(readBirthEvidence({ transactions: [tx] }, { ...plan, seedTinybar: "399999999" }), undefined);
+  assert.equal(readBirthEvidence({ transactions: [{ ...tx, transfers: [tx.transfers[0]] }] }, plan), undefined);
+  const fee = Number(birthFeeCap) + 1;
+  const overCap = { ...tx, charged_tx_fee: fee,
+    transfers: [tx.transfers[0], { ...tx.transfers[1], amount: -400_000_000 - fee }] };
+  assert.equal(readBirthEvidence({ transactions: [overCap] }, plan), undefined);
+  const child = { account, created_timestamp: timestamp, evm_address: plan.wallet };
+  assert.equal(matchesChildAccount(child, account, timestamp, plan.wallet), true);
+  assert.equal(matchesChildAccount({ ...child, created_timestamp: "1.000000000" }, account, timestamp, plan.wallet), false);
+});
+
+test("hosted enrollment assigns the recorded price and rejects invalid reuse of birth identifiers", () => {
+  const ledger = openLedger(":memory:", new Set(), new Set());
+  const child = { label: plan.label, account, privateKey: "fixture" };
+  const parse = (entry: object) => additionalQuants(JSON.stringify([entry]), new Set(), ledger.hostedQuantBirthPrice);
+  try {
+    ledger.recordEpoch(epoch);
+    assert.deepEqual(parse(child), [{ ...child, priceTinybar: "5000000" }]);
+    ledger.prepareBirth(plan, Uint8Array.of(1));
+    assert.throws(() => parse(child), /confirmed parent-funded birth/);
+    ledger.confirmBirth(plan.epoch, plan.transaction, account, timestamp);
+    assert.deepEqual(parse(child), [{ ...child, priceTinybar: plan.priceTinybar }]);
+    assert.throws(() => parse({ ...child, priceTinybar: "5000000" }), /recorded birth/);
+    assert.throws(() => parse({ ...child, account: "0.0.73" }), /confirmed parent-funded birth/);
+    assert.throws(() => parse({ ...child, label: "quant-other" }), /confirmed parent-funded birth/);
+    const bootstrap = { label: "quant-boot", account: "0.0.74", payer: plan.parent,
+      transaction: "0.0.71-1796458562-908000387", seedTinybar: "100", feeTinybar: "12", consensusTimestamp: timestamp };
+    ledger.recordBootstrap(bootstrap);
+    assert.equal(parse({ ...child, label: bootstrap.label, account: bootstrap.account })[0]?.priceTinybar, "5000000");
+    assert.throws(() => parse({ ...child, label: bootstrap.label, account: "0.0.75" }), /recorded team-funded addition/);
+  } finally {
+    ledger.close();
+  }
 });
 
 test("a prepared epoch birth persists one signed transaction and only exposes public status", () => {

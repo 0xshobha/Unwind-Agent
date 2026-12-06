@@ -1,5 +1,5 @@
 import { AccountCreateTransaction, Client, Hbar, PrivateKey, PublicKey, Transaction } from "@hiero-ledger/sdk";
-import { birthFeeCap, checkBirthFunding, readBirthEvidence } from "./birth-policy.ts";
+import { birthFeeCap, checkBirthFunding, matchesChildAccount, readBirthEvidence } from "./birth-policy.ts";
 import type { FleetBirth } from "./contracts.ts";
 import { isAdditionalQuantLabel } from "./fleet-config.ts";
 import { normalizeTransactionId, openLedger } from "./ledger.ts";
@@ -32,8 +32,8 @@ async function reconcileBirth(ledger: ReturnType<typeof openLedger>, record: Fle
   if (!proof) throw new Error("Indexed transaction did not prove this parent-funded account creation");
   const account = await mirrorRead(`accounts/${proof.account}`);
   if (!account) throw new Error("Account has not been indexed yet. Rerun to reconcile.");
-  if (account.account !== proof.account || account.evm_address?.toLowerCase() !== record.wallet) {
-    throw new Error("Indexed child wallet differs from the approved public key");
+  if (!matchesChildAccount(account, proof.account, proof.timestamp, record.wallet)) {
+    throw new Error("Indexed child account does not match the approved wallet and creation timestamp");
   }
   ledger.confirmBirth(record.epoch, record.transaction, proof.account, proof.timestamp);
   return true;
