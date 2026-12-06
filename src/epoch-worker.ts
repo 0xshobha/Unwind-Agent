@@ -10,6 +10,8 @@ import { treasuryDryRun } from "./treasury-policy.ts";
 const execute = promisify(execFile);
 type EpochStore = Pick<ReturnType<typeof openLedger>, "epoch" | "epochPublications" | "reserveBudget">;
 type LifecycleStore = Pick<ReturnType<typeof openLedger>, "birthPublications" | "bootstrapPublications" | "retirementPublications">;
+type TreasuryStore = Pick<ReturnType<typeof openLedger>,
+  "reconcile" | "pendingTreasurySwaps" | "hasTreasuryAdviceWork" | "treasuryPublications" | "marketPublications">;
 
 export async function publishLifecycle(
   state: LifecycleStore, topic: string, publish: (kind: "birth" | "bootstrap" | "retirement") => Promise<void>,
@@ -21,6 +23,21 @@ export async function publishLifecycle(
       if (state.bootstrapPublications.next(topic)) await publish("bootstrap");
     } finally {
       if (state.retirementPublications.next(topic)) await publish("retirement");
+    }
+  }
+}
+
+export async function publishTreasuryAudit(
+  treasury: TreasuryStore, topic: string, command: (script: string, args: string[]) => Promise<void>,
+) {
+  try {
+    await treasury.reconcile();
+    if (treasury.pendingTreasurySwaps().length || treasury.hasTreasuryAdviceWork()) await command("./treasury.js", ["--reconcile"]);
+  } finally {
+    try {
+      if (treasury.treasuryPublications.next(topic)) await command("./hcs.js", ["treasury"]);
+    } finally {
+      if (treasury.marketPublications.next(topic)) await command("./hcs.js", ["market"]);
     }
   }
 }
@@ -72,16 +89,8 @@ export function startEpochWorker(fleet: string, selectorPath: string, environmen
   function logFailure(stage: string, error: unknown) {
     const cause = error as { stdout?: string; stderr?: string; code?: string };
     if (cause.stdout?.trim()) console.log(cause.stdout.trim());
-    const detail = typeof cause.stderr === "string" ? cause.stderr.trim().split("\n").at(-1) : cause.code;
+    const detail = cause.stderr?.trim().split("\n").at(-1) || cause.code || (error instanceof Error ? error.message : undefined);
     console.error(`Clade ${stage}: ${detail || "command did not complete"}`);
-  }
-
-  async function publishTreasuryAudit() {
-    if (stopping || !treasury || !auditTopic) return;
-    await treasury.reconcile();
-    if (treasury.pendingTreasurySwaps().length || treasury.hasTreasuryAdviceWork()) await command("./treasury.js", ["--reconcile"]);
-    if (treasury.treasuryPublications.next(auditTopic)) await command("./hcs.js", ["treasury"]);
-    if (treasury.marketPublications.next(auditTopic)) await command("./hcs.js", ["market"]);
   }
 
   // One message per verified payment, oldest first, a few per tick so a backlog drains without long stalls.
@@ -112,7 +121,9 @@ export function startEpochWorker(fleet: string, selectorPath: string, environmen
         await command("./ens-price.js", spendingAllowed?.() === false ? ["--auto", "--observe"] : ["--auto"]);
       })
       .catch((error: unknown) => logFailure("ENS pricing", error))
-      .then(publishTreasuryAudit)
+      .then(async () => {
+        if (!stopping && treasury && auditTopic) await publishTreasuryAudit(treasury, auditTopic, command);
+      })
       .catch((error: unknown) => logFailure("treasury audit", error))
       .then(publishSettlements)
       .catch((error: unknown) => logFailure("settlement ledger", error))
