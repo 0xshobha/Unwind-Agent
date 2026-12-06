@@ -106,6 +106,30 @@ export function inspectRegistration(record: TxRecord, expected: {
   return { state: chainTime < record.releaseTime ? "held" : "ready", expiry } as const;
 }
 
+export async function pendingRegistration(
+  controller: Pick<GuardController, "getPendingTransactions" | "getTransaction">,
+  expected: Omit<Parameters<typeof inspectRegistration>[1], "id">, chainTime: bigint,
+) {
+  let matching: { requestId: bigint; releaseTime: bigint; expiry: bigint; state: "held" | "ready" } | undefined;
+  for (const id of await controller.getPendingTransactions()) {
+    const record = await controller.getTransaction(id);
+    const { params } = record;
+    if (record.status !== TxStatus.PENDING || getAddress(params.target) !== expected.registry ||
+        params.executionSelector !== registrationSelector) continue;
+    const decoded = decodeFunctionData({ abi: registryAbi, data: concatHex([registrationSelector, params.executionParams]) });
+    if (decoded.functionName !== "register" || decoded.args[0] !== expected.label || decoded.args[5] <= chainTime) continue;
+    if (matching) throw new Error("Multiple pending Bloxchain requests already claim this ENS label");
+    let inspected;
+    try {
+      inspected = inspectRegistration(record, { ...expected, id }, chainTime);
+    } catch (cause) {
+      throw new Error(`Pending Bloxchain request #${id} already claims this ENS label with different terms`, { cause });
+    }
+    if (inspected.state !== "completed") matching = { requestId: id, releaseTime: record.releaseTime, ...inspected };
+  }
+  return matching;
+}
+
 function setting(name: string) {
   const value = process.env[name];
   if (!value) throw new Error(`Set ${name} for governed Clade registrations`);
@@ -144,8 +168,21 @@ async function register(args: string[]) {
     throw new Error("Deploy the ENS registry and permissioned resolver first");
   }
   if (delay >= registrationLifetime) throw new Error("The Bloxchain release time must precede the ENS registration expiry");
-  const call = registrationCall(label, getAddress(owner), getAddress(resolver), block.timestamp);
+  const ownerAddress = getAddress(owner);
+  const resolverAddress = getAddress(resolver);
+  const call = registrationCall(label, ownerAddress, resolverAddress, block.timestamp);
   assertRegistryWhitelist(await controller.getFunctionWhitelistTargets(call.selector), registry);
+  const pending = await pendingRegistration(controller, {
+    label, owner: ownerAddress, resolver: resolverAddress, registry, requester, operation: operationType,
+  }, block.timestamp);
+  if (pending) {
+    console.log(JSON.stringify({
+      chainId: sepolia.id, account, registry, label, owner: ownerAddress, resolver: resolverAddress,
+      requestId: String(pending.requestId), releaseTime: String(pending.releaseTime),
+      expiry: String(pending.expiry), state: pending.state,
+    }, null, 2));
+    return;
+  }
   await simulateEnsRegistration(client.call, account, registry, call.parameters);
 
   const execution = [registry, 0n, call.selector, call.parameters, registrationGas, operationType] as const;
@@ -169,7 +206,7 @@ async function register(args: string[]) {
   const hash = await wallet.writeContract({ ...simulation.request, account: signer });
   console.log(JSON.stringify({ hash, state: "submitted" }));
   await client.waitForTransactionReceipt({ hash, timeout: 60_000 });
-  console.log(JSON.stringify(await registrationProof(hash, label, getAddress(owner), getAddress(resolver), undefined, {
+  console.log(JSON.stringify(await registrationProof(hash, label, ownerAddress, resolverAddress, undefined, {
     account, requester, registry, operationType, client, controller,
   }), null, 2));
 }
