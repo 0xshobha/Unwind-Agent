@@ -233,7 +233,7 @@ The operator set `CLADE_TREASURY_DRY_RUN=false` and triggered `pnpm treasury 100
 | UserRegistry gives the governed account ROLE_REGISTRAR (nothing else) | [0x81133266…](https://sepolia.etherscan.io/tx/0x811332668707381c61a05bece9aed03fd2028e27bcb1033030ca1e747f4dbdef) |
 
 **Allowed operation, held by the time lock.** The requester asked to register `quant-child-1` with request id 8 ([0x2706ea47…](https://sepolia.etherscan.io/tx/0x2706ea47fc6904a92de8ad13e804097a80e47f1d39277d73baae54a25f5beb57)).
-- `pnpm governance:verify` reports `state: "held"` with `releaseTime` 1796624976 (December 7, 2026, about 12:39 IST).
+- `pnpm governance:verify` reports `state: "held"` with `releaseTime` 1796624976 (December 7, 2026 at 06:29:36 UTC).
 - It can only complete after `pnpm governance:approve 8 …` is signed by the approver after that time, so it is **not completed** before the December 6 deadline.
 
 **Rejected operations.** Each was checked with `eth_call` from the real wallet, and the error is decoded from the Bloxchain ABI:
