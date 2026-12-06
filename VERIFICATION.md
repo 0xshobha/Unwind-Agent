@@ -214,3 +214,40 @@ The operator set `CLADE_TREASURY_DRY_RUN=false` and triggered `pnpm treasury 100
 | Received | 55,018,954 SAUCE atomic (55.02 SAUCE, 6 decimals). Equal to the quote and above the 54,468,765 minimum |
 | Network fee charged | 147,533,730 tinybar (1.475 HBAR); padded estimate 1.99 HBAR, cap 3 HBAR |
 | State | `verified` on Mirror Node |
+
+## #8 Bloxchain governed registrations on Sepolia (December 6, 2026)
+
+`pnpm governance:setup --send`, `pnpm governance:register … --send`, and `CLADE_BLOX_PENDING_REQUEST=8 pnpm governance:reject --send`.
+
+**Governed account:** `0x77A2F6f7961354CFA27619d61d1bd12f0F0D97eF`
+- An official BasicFactory clone (`isClone` = true; factory `0xd0B7…8Da8` from `@bloxchain/contracts` official-deployed-addresses.json).
+- Owner: the namespace wallet `0x71aE…77ee`.
+- Time lock: 86,400 s (1 day, the BasicAccount minimum).
+
+| Step | Proof |
+|---|---|
+| Mint (owner sends `cloneBloxDeterministic`) | [0x0111af08…](https://sepolia.etherscan.io/tx/0x0111af0833d28d09a370f812aacc68d86664d4334e26b663a4b725755a6bf6f3) |
+| Guard batch (owner-signed meta-tx, sent by the broadcaster): register `register(string,address,address,address,uint256,uint64)` as `CLADE_ENS_REGISTER`, allowlist only UserRegistry `0xF263…C704` | [0x18477315…](https://sepolia.etherscan.io/tx/0x18477315374ef578ed22c2d42a11cc32cd0b3961a14db8256cce7316ef4fc9e6) |
+| Role `CLADE_REQUESTER` (`0x244E…517B`): EXECUTE_TIME_DELAY_REQUEST on `executeWithTimeLock` and `register` only | [0xbb62d028…](https://sepolia.etherscan.io/tx/0xbb62d0281a200ed512ab6ba680a4c8ec7daf01f14e5b66b76a58b1d3f7be8dc6) |
+| Role `CLADE_APPROVER` (`0x4FEA…8a88`): EXECUTE_TIME_DELAY_APPROVE on `approveTimeLockExecution` and `register` only | [0xa8c985b1…](https://sepolia.etherscan.io/tx/0xa8c985b1e496740e76be27c9da70226d1c0ad47c0d9cb59e86ff202dccc2c836) |
+| UserRegistry gives the governed account ROLE_REGISTRAR (nothing else) | [0x81133266…](https://sepolia.etherscan.io/tx/0x811332668707381c61a05bece9aed03fd2028e27bcb1033030ca1e747f4dbdef) |
+
+**Allowed operation, held by the time lock.** The requester asked to register `quant-child-1` with request id 8 ([0x2706ea47…](https://sepolia.etherscan.io/tx/0x2706ea47fc6904a92de8ad13e804097a80e47f1d39277d73baae54a25f5beb57)).
+- `pnpm governance:verify` reports `state: "held"` with `releaseTime` 1796624976 (December 7, 2026, about 12:39 IST).
+- It can only complete after `pnpm governance:approve 8 …` is signed by the approver after that time, so it is **not completed** before the December 6 deadline.
+
+**Rejected operations.** Each was checked with `eth_call` from the real wallet, and the error is decoded from the Bloxchain ABI:
+
+| Attempt | Rejected with |
+|---|---|
+| Requester points `register` at the .eth registry (not allowlisted). **Also sent on chain and reverted:** [0x940559f6…](https://sepolia.etherscan.io/tx/0x940559f636142b583bb31aee29c965b75dd812491ffe316c098d76859a100625) | `TargetNotWhitelisted(0xD4eB…A8B4, 0x85f3e643)` |
+| Requester calls an unregistered function (`UserRegistry.grantRootRoles` to itself) | `ResourceNotFound(0x072d5d77…)` |
+| Broadcaster (no requester role) requests `register` | `NoPermission(0x6985…f5c5)` |
+| Requester tries to approve its own request #8 | `NoPermission(0x244E…517B)` |
+| Approver approves #8 before the time lock ends | `BeforeReleaseTime(1796624976, 1796538672)` |
+
+After all attempts, `findOwner("attacker")` = `0x0000…0000`.
+
+**Two notes, also in FEEDBACK.md:**
+- The early batch attempts (inner FAILED) came from gas. The account catches a failed inner batch, so the client gas estimate passes even when the batch itself runs out of gas. Fix: a fixed outer gas limit, one role per batch, and `waitForTransactionAndAssertInner`.
+- `TransactionEvent.functionHash` is the governed execution selector, not the handler. `src/governance.ts` and its test now match the chain.

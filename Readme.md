@@ -28,6 +28,7 @@ Everything below runs against Hedera testnet (payments, accounts, HCS, SaucerSwa
 | `pnpm ens:delegate quant --send` | Scoped price-only ENS delegate |
 | `pnpm control create` | HCS kill-switch topic |
 | `pnpm treasury:setup 25 --send` | Treasurer account plus audit topic. Swaps stay in dry run until `CLADE_TREASURY_DRY_RUN=false` |
+| `pnpm governance:setup --send` | Bloxchain governed account: only `UserRegistry.register` is allowed, with separate requester and approver roles and a 1 day time lock |
 
 **5. Run.**
 - `pnpm dev` runs the API and dashboard for development.
@@ -40,7 +41,10 @@ Everything below runs against Hedera testnet (payments, accounts, HCS, SaucerSwa
 |---|---|
 | `pnpm buy quant.clade.eth 0.0.1183558` | Discover an agent by ENS name and pay it over x402 |
 | `pnpm control pause` / `pnpm control resume` | Fleet-wide kill switch (agents answer 503 within seconds) |
-| `pnpm treasury 100000000 --simulate <treasury EVM address>` | Guarded SaucerSwap plan |
+| `pnpm treasury 100000000 --simulate <treasury EVM address>` | Guarded SaucerSwap plan (`--send` swaps for real once dry run is off) |
+| `pnpm governance:register <label> <owner> <resolver> --send` | Time-locked request for a new agent name; `pnpm governance:verify` shows held / ready / completed |
+| `CLADE_BLOX_PENDING_REQUEST=<id> pnpm governance:reject` | Shows the forbidden calls the governed account rejects |
+| `pnpm retire send <epoch> <account>` | Retires a Quant the selector paused: AccountDelete sweeps its HBAR to the treasury, checked on Mirror Node, DEATH is published to HCS |
 
 The dashboard's token report also takes HashPack payments from any visitor.
 
