@@ -441,7 +441,7 @@ export function openLedger(path: string, team: ReadonlySet<string>, independent:
   const listBootstraps = db.prepare("SELECT evidence FROM fleet_bootstraps ORDER BY consensus_timestamp DESC LIMIT 30");
   const existingBootstrap = db.prepare("SELECT evidence FROM fleet_bootstraps WHERE tx = ? OR label = ? OR account = ?");
   const saveBootstrap = db.prepare("INSERT INTO fleet_bootstraps VALUES (?, ?, ?, ?, ?) ON CONFLICT DO NOTHING");
-  const birthByAgent = db.prepare("SELECT epoch FROM fleet_births WHERE label = ? OR account = ?");
+  const birthByAgent = db.prepare("SELECT label, account, consensus_timestamp, price FROM fleet_births WHERE label = ? OR account = ?");
   const confirmBirth = db.prepare(`
     UPDATE fleet_births SET account = ?, consensus_timestamp = ?
     WHERE epoch = ? AND tx = ? AND account IS NULL
@@ -1025,6 +1025,18 @@ export function openLedger(path: string, team: ReadonlySet<string>, independent:
     },
     pendingBirths() {
       return pendingBirths.all().map(birth);
+    },
+    hostedQuantBirthPrice(label: string, account: string) {
+      const records = birthByAgent.all(label, account);
+      if (records.some((item) => item.label !== label || item.account !== account || !item.consensus_timestamp)) {
+        throw new Error("Hosted Quant does not match a confirmed parent-funded birth");
+      }
+      const bootstraps = existingBootstrap.all("", label, account);
+      if (bootstraps.some((row) => {
+        const item = JSON.parse(row.evidence as string) as FleetBootstrap;
+        return item.label !== label || item.account !== account;
+      })) throw new Error("Hosted Quant does not match its recorded team-funded addition");
+      return records[0]?.price as string | undefined;
     },
     bootstraps(topic?: string) {
       return listBootstraps.all().map((row) => {
