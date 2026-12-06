@@ -143,6 +143,24 @@ export async function createCladeService(env: NodeJS.ProcessEnv, dependencies: {
   const app = express();
   app.disable("x-powered-by");
 
+  // The separately hosted dashboard (CLADE_WEB_ORIGIN) may read public data and unsigned quotes.
+  // Cookies are never shared cross-origin, so wallet checkout stays on this origin.
+  const webOrigin = env.CLADE_WEB_ORIGIN ? new URL(env.CLADE_WEB_ORIGIN) : undefined;
+  if (webOrigin && (webOrigin.protocol !== "https:" || webOrigin.href !== `${webOrigin.origin}/`)) {
+    throw new Error("CLADE_WEB_ORIGIN must be a bare HTTPS origin");
+  }
+  if (webOrigin) app.use((request, response, next) => {
+    response.vary("Origin");
+    if (request.get("origin") !== webOrigin.origin || !["GET", "HEAD", "OPTIONS"].includes(request.method)) return next();
+    response.set({
+      "Access-Control-Allow-Origin": webOrigin.origin,
+      "Access-Control-Expose-Headers": "Payment-Required",
+    });
+    if (request.method !== "OPTIONS") return next();
+    response.set({ "Access-Control-Allow-Methods": "GET", "Access-Control-Allow-Headers": "Accept, ngrok-skip-browser-warning", "Access-Control-Max-Age": "600" });
+    response.status(204).end();
+  });
+
   if (reportOnly) {
     app.get(route, (_request, response, next) => {
       response.locals.reportRoute = true;

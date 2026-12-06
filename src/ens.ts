@@ -98,7 +98,10 @@ export async function discoverAgent(input: string, namespace: string, trustedOri
   };
 }
 
-export async function prepareAgentRecords(input: {
+// Builds the resolver setter calls for one agent from live, verified facts (Mirror Node account,
+// ERC-8004 identity). It does not need the resolver to exist yet, so a new resolver can be
+// initialized with these records in the same transaction that creates it.
+export async function agentRecordCalls(input: {
   name: string; namespace: string; endpoint: string; price: string; wallet: Address;
   id: string; context: string; status: "active" | "paused";
 }) {
@@ -107,13 +110,7 @@ export async function prepareAgentRecords(input: {
   const id = agentId(input.id);
   const price = validPrice(input.price);
   const wallet = getAddress(input.wallet);
-  const client = networkClient();
-  if (await client.getChainId() !== sepolia.id) throw new Error("Use a Sepolia RPC for ENS");
-  const [recipient, resolver] = await Promise.all([
-    hederaAccount(wallet),
-    client.getEnsResolver({ name, universalResolverAddress: universalResolver }),
-    verifyIdentityWallet(id, wallet, endpoint, name),
-  ]);
+  const [recipient] = await Promise.all([hederaAccount(wallet), verifyIdentityWallet(id, wallet, endpoint, name)]);
   const dnsName = bytesToHex(packetToBytes(name));
   const text: Record<string, string> = {
     "agent-context": input.context,
@@ -132,5 +129,13 @@ export async function prepareAgentRecords(input: {
     encodeFunctionData({ abi: setterAbi, functionName: "setAddress", args: [dnsName, hederaCoinType, wallet] }),
     encodeFunctionData({ abi: setterAbi, functionName: "setData", args: [dnsName, "payment-preference", hbarPreference] }),
   );
+  return { name, recipient, text, calls };
+}
+
+export async function prepareAgentRecords(input: Parameters<typeof agentRecordCalls>[0]) {
+  const client = networkClient();
+  if (await client.getChainId() !== sepolia.id) throw new Error("Use a Sepolia RPC for ENS");
+  const { name, calls } = await agentRecordCalls(input);
+  const resolver = await client.getEnsResolver({ name, universalResolverAddress: universalResolver });
   return { chainId: sepolia.id, name, resolver, calls: calls.map((data) => ({ to: resolver, data, value: "0" })) };
 }

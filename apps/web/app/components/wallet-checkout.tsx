@@ -4,7 +4,7 @@ import type { SignClient } from "@walletconnect/sign-client";
 import type { PaymentRequired } from "@x402/core/types";
 import { useRef, useState } from "react";
 import type { TokenReport } from "../../../../src/contracts";
-import { hbar, request } from "./api";
+import { apiUrl, crossOriginApi, hbar, request } from "./api";
 import { normalizeWalletTransaction, paymentSignature, testnetHbarQuote, testnetWalletAccount, verifyPreparedPayment } from "./wallet-payment";
 
 const chain = "hedera:testnet";
@@ -79,7 +79,7 @@ export function WalletCheckout({ challenge, tokenId, config, onPaid, onBusy, onA
     onBusy(true);
     setStatus("Review the transfer in your wallet…");
     try {
-      const prepared = await fetch("/api/wallet/prepare", {
+      const prepared = await fetch(apiUrl("/api/wallet/prepare"), {
         method: "POST", headers: { "Content-Type": "application/json" }, signal: AbortSignal.timeout(10_000),
         body: JSON.stringify({ buyer: connection.account, tokenId, amount: offer.amount, recipient: offer.payTo, feePayer: offer.extra?.feePayer }),
       });
@@ -95,7 +95,7 @@ export function WalletCheckout({ challenge, tokenId, config, onPaid, onBusy, onA
       setStatus("Submitting the signed payment…");
       setSubmitted(expectedTransaction);
       onAttempt(expectedTransaction);
-      const response = await fetch(`/a/quant/tokens/${encodeURIComponent(tokenId)}`, {
+      const response = await fetch(apiUrl(`/a/quant/tokens/${encodeURIComponent(tokenId)}`), {
         headers: { Accept: "application/json", "Payment-Signature": signature },
         signal: AbortSignal.timeout(45_000),
       });
@@ -141,5 +141,6 @@ export function WalletCheckout({ challenge, tokenId, config, onPaid, onBusy, onA
 }
 
 export async function walletConfig() {
+  if (crossOriginApi) return Promise.resolve(undefined);
   return request<Config>("/api/wallet").catch(() => undefined);
 }

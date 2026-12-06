@@ -2,6 +2,7 @@
 
 import { useState, type FormEvent } from "react";
 import type { PaymentRequired } from "@x402/core/types";
+import { apiHeaders, apiUrl, crossOriginApi } from "./api";
 import { WalletCheckout, walletConfig } from "./wallet-checkout";
 import type { TokenReport as Report } from "../../../../src/contracts";
 
@@ -24,8 +25,8 @@ export function TokenReport({ onPaymentAttempt, trackedTransaction }: {
     const id = String(new FormData(event.currentTarget).get("token") ?? "").trim();
     setState({ status: "pending" });
     try {
-      const response = await fetch(`/a/quant/tokens/${encodeURIComponent(id)}`, {
-        headers: { Accept: "application/json" },
+      const response = await fetch(apiUrl(`/a/quant/tokens/${encodeURIComponent(id)}`), {
+        headers: { Accept: "application/json", ...apiHeaders },
         signal: AbortSignal.timeout(8000),
       });
       if (response.status === 402) {
@@ -36,7 +37,9 @@ export function TokenReport({ onPaymentAttempt, trackedTransaction }: {
           setState({ status: "quote", challenge: decodePaymentRequiredHeader(quote), tokenId: id, config });
           return;
         }
-        setState({ status: "notice", message: "This report requires x402 payment. Use pnpm buy with a Hedera testnet account." });
+        setState({ status: "notice", message: crossOriginApi
+          ? `This report requires x402 payment. Pay with a wallet on ${apiUrl("/dashboard/")} or use pnpm buy.`
+          : "This report requires x402 payment. Use pnpm buy with a Hedera testnet account." });
         return;
       }
       const data = await response.json();
@@ -53,7 +56,7 @@ export function TokenReport({ onPaymentAttempt, trackedTransaction }: {
   async function recover(transaction: string) {
     setState({ status: "pending" });
     try {
-      const response = await fetch(`/api/wallet/report/${encodeURIComponent(transaction)}`, {
+      const response = await fetch(apiUrl(`/api/wallet/report/${encodeURIComponent(transaction)}`), {
         cache: "no-store", signal: AbortSignal.timeout(8000),
       });
       if (response.status === 200) {

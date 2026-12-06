@@ -4,6 +4,11 @@ import { privateKeyToAccount } from "viem/accounts";
 import { hederaTestnet } from "viem/chains";
 import { cladeIdentity, identityAbi, identityClient, identityRegistry, paymentEndpoint, registeredEndpoint, registrationFromReceipt,
   verifyIdentityQuote, verifyIdentityWallet } from "./identity.ts";
+import { setEnvValues } from "./env-file.ts";
+
+// --agent quant|forge signs with that agent's own key from .env and records its agentId there.
+const agentKeys = { quant: "CLADE_QUANT_PRIVATE_KEY", forge: "CLADE_FORGE_PRIVATE_KEY" } as const;
+const agentIds = { quant: "CLADE_QUANT_AGENT_ID", forge: "CLADE_FORGE_AGENT_ID" } as const;
 
 async function identityProof(client: ReturnType<typeof identityClient>, hash: Hex) {
   const [receipt, transaction] = await Promise.all([
@@ -31,12 +36,14 @@ async function register() {
     return;
   }
   const { positionals, values } = parseArgs({ args, allowPositionals: true,
-    options: { send: { type: "boolean" }, ens: { type: "string" } },
+    options: { send: { type: "boolean" }, ens: { type: "string" }, agent: { type: "string" } },
   });
   const [endpointValue, ownerValue] = positionals;
   if (positionals.length !== 2 || !endpointValue || !ownerValue) {
-    throw new Error("Usage: pnpm identity:register <HTTPS endpoint> <agent wallet address> [--ens <subname>] [--send]");
+    throw new Error("Usage: pnpm identity:register <HTTPS endpoint> <agent wallet address> [--agent quant|forge] [--ens <subname>] [--send]");
   }
+  const agent = values.agent;
+  if (agent !== undefined && agent !== "quant" && agent !== "forge") throw new Error("--agent must be quant or forge");
   if (await client.getChainId() !== hederaTestnet.id) throw new Error("Use a Hedera testnet RPC");
 
   const endpoint = paymentEndpoint(endpointValue);
@@ -52,8 +59,9 @@ async function register() {
     return;
   }
 
-  const privateKey = process.env.CLADE_IDENTITY_PRIVATE_KEY;
-  if (!privateKey || !/^0x[0-9a-fA-F]{64}$/.test(privateKey)) throw new Error("Set the agent's testnet CLADE_IDENTITY_PRIVATE_KEY");
+  const keyName = agent ? agentKeys[agent] : "CLADE_IDENTITY_PRIVATE_KEY";
+  const privateKey = process.env[keyName]?.trim();
+  if (!privateKey || !/^0x[0-9a-fA-F]{64}$/.test(privateKey)) throw new Error(`Set the agent's testnet ${keyName} (0x followed by 64 hex characters)`);
   const account = privateKeyToAccount(privateKey as Hex);
   if (account.address !== owner) throw new Error("Identity wallet address differs from the simulated owner");
   await verifyIdentityQuote(endpoint, owner);
@@ -63,7 +71,12 @@ async function register() {
   const hash = await wallet.writeContract({ ...request, account });
   console.log(JSON.stringify({ testnetIdentityTransaction: hash }));
   await client.waitForTransactionReceipt({ hash, timeout: 60_000 });
-  console.log(JSON.stringify(await identityProof(client, hash), null, 2));
+  const proof = await identityProof(client, hash);
+  console.log(JSON.stringify(proof, null, 2));
+  if (agent) {
+    await setEnvValues({ [agentIds[agent]]: proof.agentId });
+    console.log(`Updated .env: ${agentIds[agent]}=${proof.agentId}`);
+  }
 }
 
 try {

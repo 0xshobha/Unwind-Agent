@@ -8,3 +8,6 @@ data/
 apps/web/.next/
 apps/web/out/
 apps/web/next-env.d.ts
+.vercel/
+vercel-api/
+*.tsbuildinfo

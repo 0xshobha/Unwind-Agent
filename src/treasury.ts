@@ -8,14 +8,12 @@ import { adviceVote, chooseAdvisers, collectVerifiedAdvice, TreasuryAdviceError 
 import { treasurySenderMatches, treasuryTransferEvidence } from "./treasury-evidence.ts";
 import { createControlTopic } from "./control-topic.ts";
 import { isEntityId } from "./token-report.ts";
+import { saucerswapFactory, saucerswapPath, saucerswapPool, saucerswapRouter } from "./saucerswap.ts";
 
-const router = getAddress("0x0000000000000000000000000000000000004b40");
-const factory = getAddress("0x00000000000000000000000000000000000026e7");
-const pool = getAddress("0xfe7cc3ceb7b1128bfc3889184e2d5561bf74bfb3");
-const path = [
-  getAddress("0x0000000000000000000000000000000000003ad2"),
-  getAddress("0x0000000000000000000000000000000000120f46"),
-] as const;
+const router = saucerswapRouter;
+const factory = saucerswapFactory;
+const pool = saucerswapPool;
+const path = saucerswapPath;
 const routerAbi = parseAbi([
   "function factory() view returns (address)",
   "function getAmountsOut(uint256 amountIn, address[] path) view returns (uint256[])",

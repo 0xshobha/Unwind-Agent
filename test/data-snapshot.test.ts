@@ -23,9 +23,11 @@ test("a hosted snapshot includes committed SQLite WAL data and rejects altered b
     const manifest = await createDataSnapshot(source, target);
     assert.deepEqual(manifest.files.map(({ name }) => name), [...names].sort());
     assert.deepEqual(await verifyDataSnapshot(target), manifest);
-    assert.equal((await stat(target)).mode & 0o777, 0o700);
+    // Windows has no POSIX permission bits, so the private-mode checks only apply elsewhere.
+    const posix = process.platform !== "win32";
+    if (posix) assert.equal((await stat(target)).mode & 0o777, 0o700);
     for (const name of names) {
-      assert.equal((await stat(join(target, name))).mode & 0o777, 0o600);
+      if (posix) assert.equal((await stat(join(target, name))).mode & 0o777, 0o600);
       const restored = new DatabaseSync(join(target, name), { readOnly: true });
       try { assert.equal(restored.prepare("SELECT value FROM test_value").get()?.value, name); }
       finally { restored.close(); }

@@ -110,6 +110,7 @@ async function run() {
     CLADE_HCS_TOPIC: process.env.CLADE_HCS_TOPIC,
     CLADE_CONTROL_TOPIC: process.env.CLADE_CONTROL_TOPIC,
     CLADE_CONTROL_OPERATOR: process.env.CLADE_CONTROL_OPERATOR,
+    CLADE_WEB_ORIGIN: process.env.CLADE_WEB_ORIGIN,
   };
 
   const close: Array<() => Promise<void>> = [];

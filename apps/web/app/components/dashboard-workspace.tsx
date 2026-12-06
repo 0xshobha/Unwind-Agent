@@ -20,7 +20,7 @@ export function DashboardWorkspace() {
 
   function trackPayment(id: string) {
     setTransaction(id);
-    try { sessionStorage.setItem(transactionKey, id); } catch {}
+    try { sessionStorage.setItem(transactionKey, id); } catch { /* storage may be unavailable; the in-memory state still tracks the payment */ }
   }
 
   return (

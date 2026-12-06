@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 import type { ControlStatus } from "../../../../src/control-topic";
 import type { FleetPublication, FleetSnapshot, LedgerSnapshot, TreasuryAuditDecision } from "../../../../src/contracts";
 import type { GradedForecast } from "../../../../src/forecast";
-import { hbar, request } from "./api";
+import { apiUrl, hbar, request } from "./api";
 
 type Result = {
   ledger: LedgerSnapshot | null;
@@ -146,7 +146,7 @@ export function AgentBooks({ transaction }: { transaction?: string }) {
         <div className="section-heading">
           <h2 id="settlements-title">Settlements</h2>
           <div className="field">
-            {ledger && <a href="/api/ledger.csv" download>Download CSV</a>}
+            {ledger && <a href={apiUrl("/api/ledger.csv")} download>Download CSV</a>}
             <button type="button" disabled={loading} onClick={() => {
               setLoading(true);
               setGeneration((current) => current + 1);
@@ -201,7 +201,7 @@ export function AgentBooks({ transaction }: { transaction?: string }) {
         {decision ? (
           <>
             <ul className="evidence" aria-label="Epoch evidence">
-              <li><a href={`/api/fleet/epochs/${decision.epoch}`} target="_blank" rel="noopener noreferrer">Decision JSON</a></li>
+              <li><a href={apiUrl(`/api/fleet/epochs/${decision.epoch}`)} target="_blank" rel="noopener noreferrer">Decision JSON</a></li>
               <li>{publication ? (
                 <a href={`https://testnet.mirrornode.hedera.com/api/v1/topics/${encodeURIComponent(publication.topic)}/messages/${encodeURIComponent(publication.sequence)}`}
                   target="_blank" rel="noopener noreferrer">HCS message #{publication.sequence}</a>
@@ -249,7 +249,7 @@ export function AgentBooks({ transaction }: { transaction?: string }) {
               <thead><tr><th scope="col">Epoch</th><th scope="col">Actions</th><th scope="col">HCS</th></tr></thead>
               <tbody>{epochs.map(({ decision: epoch, publication: receipt }) => (
                 <tr key={epoch.epoch}>
-                  <td><a href={`/api/fleet/epochs/${epoch.epoch}`}>{epoch.epoch}</a></td>
+                  <td><a href={apiUrl(`/api/fleet/epochs/${epoch.epoch}`)}>{epoch.epoch}</a></td>
                   <td>{epoch.accounts.map((agent) => `${agent.label} · ${agent.action === "pause" ? "Pause" : "Continue"}`).join(", ")}</td>
                   <td><HcsMessage publication={receipt} /></td>
                 </tr>

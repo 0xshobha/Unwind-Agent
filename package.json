@@ -19,20 +19,27 @@
     "ens:price": "node --experimental-strip-types src/ens-price.ts",
     "ens:records": "node --experimental-strip-types src/ens-records.ts",
     "ens:retire": "node --experimental-strip-types src/ens-retire.ts",
-    "identity:register": "node --experimental-strip-types src/register-identity.ts",
+    "ens:setup": "node --env-file=.env --experimental-strip-types src/ens-setup.ts",
+    "control": "node --env-file=.env --experimental-strip-types --no-warnings src/control.ts",
+    "identity:register": "node --env-file=.env --experimental-strip-types src/register-identity.ts",
     "build:api": "tsc",
     "dev:web": "pnpm --filter @clade/web dev",
     "governance:register": "node --experimental-strip-types src/governance.ts",
     "governance:approve": "node --experimental-strip-types src/governance.ts --approve",
     "governance:verify": "node --experimental-strip-types src/governance.ts --verify",
     "treasury": "node --experimental-strip-types src/treasury.ts",
-    "bootstrap": "node --experimental-strip-types src/bootstrap.ts",
+    "bootstrap": "node --env-file=.env --experimental-strip-types src/bootstrap.ts",
     "release:verify": "node --experimental-strip-types src/verify-release.ts",
     "data:snapshot": "node --experimental-strip-types src/data-snapshot.ts",
     "rehearsal": "node dist/rehearsal.js",
     "fleet:record-bootstrap": "node --experimental-strip-types src/record-bootstrap.ts",
     "birth": "node --experimental-strip-types src/birth.ts",
-    "retire": "node --experimental-strip-types src/retire.ts"
+    "retire": "node --experimental-strip-types src/retire.ts",
+    "lint": "eslint .",
+    "typecheck": "tsc --noEmit && tsc --noEmit -p apps/web",
+    "preflight": "node --env-file=.env --experimental-strip-types --no-warnings src/preflight.ts",
+    "agents:start": "pnpm build:api && node --env-file=.env dist/rehearsal.js --hosted",
+    "fund": "node --env-file=.env --experimental-strip-types --no-warnings src/fund.ts"
   },
   "dependencies": {
     "@bloxchain/contracts": "2.0.0",
@@ -47,8 +54,12 @@
     "viem": "2.58.10"
   },
   "devDependencies": {
+    "@eslint/js": "10.0.1",
     "@types/express": "5.0.6",
     "@types/node": "22.20.7",
-    "typescript": "5.9.3"
+    "eslint": "10.16.0",
+    "globals": "17.15.0",
+    "typescript": "5.9.3",
+    "typescript-eslint": "8.74.0"
   }
 }

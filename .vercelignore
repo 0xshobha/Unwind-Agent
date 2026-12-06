@@ -1,0 +1,9 @@
+node_modules
+dist
+data
+.env
+.env.*
+apps/web/.next
+apps/web/out
+apps/web/node_modules
+vercel-api

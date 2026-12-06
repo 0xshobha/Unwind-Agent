@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 import { AccountCreateTransaction, Client, Hbar, PrivateKey, TopicCreateTransaction, Transaction } from "@hiero-ledger/sdk";
 import { birthFeeCap } from "./birth-policy.ts";
 import { isEntityId } from "./token-report.ts";
+import { setEnvValues, storeGeneratedSecrets } from "./env-file.ts";
 
 const ledgerTopicFeeCap = 100_000_000n;
 const startingBalance = Hbar.fromTinybars("100000000");
@@ -11,6 +12,10 @@ const mirror = "https://testnet.mirrornode.hedera.com/api/v1";
 
 function writeOnce(path: string, value: string | Uint8Array) {
   writeFileSync(path, value, { flag: "wx", mode: 0o600 });
+}
+
+function writeOnceIfMissing(path: string, value: string) {
+  if (!existsSync(path)) writeOnce(path, value);
 }
 
 function freshKey(directory: string, role: string) {
@@ -98,10 +103,13 @@ async function createTopic(client: Client, payerKey: PrivateKey, directory: stri
 }
 
 async function bootstrap() {
-  const supplied = process.argv[2];
-  const option = process.argv[3];
-  if (!supplied || !isAbsolute(supplied) || (option !== undefined && option !== "--send")) {
-    throw new Error("Usage: pnpm bootstrap <absolute non-repository setup directory> [--send]");
+  // Usage: pnpm bootstrap [<absolute setup directory>] [--send]. The directory defaults to CLADE_DATA_DIR.
+  const args = process.argv.slice(2);
+  const option = args.includes("--send") ? "--send" : undefined;
+  const positional = args.filter((arg) => arg !== "--send");
+  const supplied = positional[0] ?? process.env.CLADE_DATA_DIR;
+  if (!supplied || !isAbsolute(supplied) || positional.length > 1) {
+    throw new Error("Usage: pnpm bootstrap [<absolute non-repository setup directory>] [--send] (or set CLADE_DATA_DIR)");
   }
   const directory = realpathSync(supplied);
   const root = fileURLToPath(new URL("../", import.meta.url));
@@ -109,7 +117,11 @@ async function bootstrap() {
   if (!location || (!location.startsWith("..") && !isAbsolute(location))) {
     throw new Error("Use a private testnet setup directory outside the Clade repository");
   }
-  const payerKey = PrivateKey.fromStringECDSA(readFileSync(join(directory, "testnet-payer.key"), "utf8").trim());
+  // The operator key comes from a private key file in the setup directory, or from CLADE_HCS_OPERATOR_KEY in .env.
+  const payerFile = join(directory, "testnet-payer.key");
+  const payerSource = existsSync(payerFile) ? readFileSync(payerFile, "utf8").trim() : process.env.CLADE_HCS_OPERATOR_KEY?.trim();
+  if (!payerSource) throw new Error("Set CLADE_HCS_OPERATOR_KEY in .env (or put testnet-payer.key in the setup directory)");
+  const payerKey = PrivateKey.fromStringECDSA(payerSource);
   const payer = await onMirror(payerKey);
   if (!payer) throw new Error("The testnet payer has not appeared on Mirror Node yet");
   if (option !== "--send") {
@@ -130,7 +142,21 @@ async function bootstrap() {
     const quantAccount = await createAgent(client, quant, "quant", payer.id);
     const forgeAccount = await createAgent(client, forge, "forge", payer.id);
     const topic = await createTopic(client, payerKey, directory);
-    console.log(JSON.stringify({ network: "testnet", payer: payer.id, quant: quantAccount, forge: forgeAccount, ledgerTopic: topic }, null, 2));
+    const result = { network: "testnet", payer: payer.id, quant: quantAccount, forge: forgeAccount, ledgerTopic: topic };
+    writeOnceIfMissing(join(directory, "bootstrap-result.json"), JSON.stringify(result, null, 2));
+    // Public outputs go straight into .env. The two agent keys this script generated fill their empty secret lines.
+    await setEnvValues({
+      CLADE_HCS_OPERATOR: payer.id, CLADE_CONTROL_OPERATOR: payer.id,
+      CLADE_QUANT_ACCOUNT: quantAccount.id, CLADE_FORGE_ACCOUNT: forgeAccount.id,
+      CLADE_HCS_TOPIC: topic, CLADE_GENEALOGY_TOPIC: topic,
+      CLADE_TEAM_ACCOUNTS: [payer.id, quantAccount.id, forgeAccount.id].join(","),
+    });
+    await storeGeneratedSecrets({
+      CLADE_QUANT_PRIVATE_KEY: `0x${quant.toStringRaw()}`,
+      CLADE_FORGE_PRIVATE_KEY: `0x${forge.toStringRaw()}`,
+    });
+    console.log(JSON.stringify(result, null, 2));
+    console.log("Updated .env: operator, Quant, Forge, ledger/genealogy topic, team accounts and the two new agent keys.");
   } finally {
     client.close();
   }

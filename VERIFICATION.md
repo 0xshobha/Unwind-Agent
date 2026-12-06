@@ -1,0 +1,111 @@
+# Clade live verification log
+
+Every entry links to public on-chain evidence. Testnet only. Earlier evidence from December 5, 2026 (a different fleet) is in [docs/EVIDENCE.md](docs/EVIDENCE.md).
+
+## Step 0: fresh fleet (December 6, 2026)
+
+The original fleet's keys (operator 0.0.11742879) were not available on this machine, so a new fleet was bootstrapped from the operator's own portal account. The earlier fleet and its HCS history remain on-chain unchanged.
+
+| Item | ID | Evidence |
+|---|---|---|
+| Operator (HCS payer, control operator) | 0.0.11729829 | [HashScan](https://hashscan.io/testnet/account/0.0.11729829) |
+| Quant account (1 HBAR seed) | 0.0.11755877 | [creation tx](https://hashscan.io/testnet/transaction/0.0.11729829-1796527181-728144618) · [account](https://hashscan.io/testnet/account/0.0.11755877) |
+| Forge account (1 HBAR seed) | 0.0.11755878 | [creation tx](https://hashscan.io/testnet/transaction/0.0.11729829-1796527184-182733729) · [account](https://hashscan.io/testnet/account/0.0.11755878) |
+| HCS ledger + genealogy topic (submit key = operator key) | 0.0.11755879 | [HashScan](https://hashscan.io/testnet/topic/0.0.11755879) · [Mirror Node](https://testnet.mirrornode.hedera.com/api/v1/topics/0.0.11755879) |
+
+Checks run:
+- Mirror Node shows both accounts with exactly 1.00 HBAR and the topic's submit key equal to the operator key.
+- `pnpm preflight` confirms every configured key controls its account (operator, Quant, Forge) without printing keys.
+- Forge inference: one real call through `src/inference.ts` to Groq `qwen/qwen3.8-27b` returned a valid `REVIEW` assessment for SAUCE (0.0.1183558) in 280 ms.
+- `pnpm typecheck`, `pnpm lint`, `pnpm test` (82/82) and `pnpm build` pass.
+
+## Step 0: agents live behind a fixed public URL (December 6, 2026)
+
+`pnpm agents:start` runs Quant (127.0.0.1:4021, public) and Forge (127.0.0.1:4022, reached through Quant's same-origin proxy). A free ngrok dev domain forwards to port 4021.
+
+| Check | Result |
+|---|---|
+| `GET https://shallot-bulb-chastise.ngrok-free.dev/health` | `{"payments":"x402","forge":true,"paidDecisions":true}` |
+| `GET /a/quant/tokens/0.0.1183558` (unsigned) | HTTP 402, quote 5,000,000 tinybar (0.05 HBAR) to Quant 0.0.11755877, resource = the public HTTPS URL, Blocky402 fee payer 0.0.7162784 |
+| `POST /a/forge/assess` with an empty body | HTTP 400 validation (route is live) |
+| Browser request from `https://clade-snowy.vercel.app` | CORS preflight allows `ngrok-skip-browser-warning`; `GET /api/fleet` returns JSON with `Access-Control-Allow-Origin` set to the Vercel origin |
+
+## #6 ERC-8004 identities on Hedera testnet (December 6, 2026)
+
+Registry: [0x8004A818BFB912233c491871b3d84c89A494BD9e](https://hashscan.io/testnet/contract/0.0.7919997) (contract 0.0.7919997, chain 296). Each agent signed its own registration with its own key, after the command re-checked the live x402 quote on the exact public endpoint.
+
+| Agent | agentId | Owner wallet (Hedera account) | Registered endpoint | ENS claim | Registration |
+|---|---|---|---|---|---|
+| Clade Quant | **489** | 0x43a491b65B8142F40E428d3659f0A990f47BbfB0 (0.0.11755877) | https://shallot-bulb-chastise.ngrok-free.dev/a/quant/decide | quant.clade.eth | [HashScan](https://hashscan.io/testnet/transaction/0x217cb770630616609a6c1d1b2a0326506db9ff7ee479c8fe0b491a6e37ee3271) · [Mirror Node](https://testnet.mirrornode.hedera.com/api/v1/contracts/results/0x217cb770630616609a6c1d1b2a0326506db9ff7ee479c8fe0b491a6e37ee3271) |
+| Clade Forge | **490** | 0x095A26a287959e47b1b6f8d278922a87E6B1d9aA (0.0.11755878) | https://shallot-bulb-chastise.ngrok-free.dev/a/forge/assess | forge.clade.eth | [HashScan](https://hashscan.io/testnet/transaction/0x2c3fd850dd802b2b0574c5ee6b42bb7870b636c6a1d9943895d7adbf72ea76e9) · [Mirror Node](https://testnet.mirrornode.hedera.com/api/v1/contracts/results/0x2c3fd850dd802b2b0574c5ee6b42bb7870b636c6a1d9943895d7adbf72ea76e9) |
+
+Checks run:
+- `pnpm identity:register --verify <hash>` re-read both receipts and the registry: `getAgentWallet` equals the owner and `tokenURI` advertises exactly the registered x402 endpoint.
+- Mirror Node: both contract results `SUCCESS` on 0.0.7919997, senders 0x…b36165 (0.0.11755877) and 0x…b36166 (0.0.11755878); gas used 546,112 and 523,368.
+- Gas funding: 5 HBAR from the operator to each agent, Mirror Node verified ([Quant](https://hashscan.io/testnet/transaction/0.0.11729829-1796531979-393976247), [Forge](https://hashscan.io/testnet/transaction/0.0.11729829-1796531988-508464945)).
+- `CLADE_QUANT_AGENT_ID=489` and `CLADE_FORGE_AGENT_ID=490` were written to `.env` by the script.
+- `pnpm typecheck`, `pnpm lint`, `pnpm test` (82/82) pass.
+
+## #7 ENS namespace and agent records on Sepolia ENSv2 (December 6, 2026)
+
+Namespace **clade.eth**, owned by the operator's Sepolia wallet 0x71aEE14669EaF0a2f55b783Eed64Ad12B66177ee, registered for 1 year (expiry 1828069164). It was created by `pnpm ens:setup clade.eth --send` (`src/ens-setup.ts`), which reads every record value live:
+- the agent wallet and description from the ERC-8004 identity on Hedera testnet
+- the Hedera account from Mirror Node
+- the price from the agent's own x402 quote
+
+ENSv2 contracts are the "Sepolia (ENSv2)" set from docs.ens.domains, checked on-chain before use:
+- The live Universal Resolver 0xeEeE…EeEe has `ROOT_REGISTRY` = 0xB458…C43f.
+- That root's `getSubregistry("eth")` = ETHRegistry 0xD4eB…A8B4.
+- `ETHRegistrar.ETH_REGISTRY()` returns the same address.
+- All of these are source-verified on Sourcify.
+
+| Step | Contract | Transaction |
+|---|---|---|
+| UserRegistry for clade.eth subnames | [0xF2639A43F86a67598221E0d84DEdFc66f3dBC704](https://sepolia.etherscan.io/address/0xF2639A43F86a67598221E0d84DEdFc66f3dBC704) | [0x82a8eef4…](https://sepolia.etherscan.io/tx/0x82a8eef4fecd5e4ba66114c611513a8d2b4c07392780fac1bc383d41151f3350) |
+| Mint 8.000021 MockUSDC (ENS's Sepolia rent token) | 0x240b…14aa | [0x71bedecd…](https://sepolia.etherscan.io/tx/0x71bedecd7b97e7f5bbd2013a2c039ab2753340e69c43ff351da825a759fb6cb9) |
+| Approve ETHRegistrar | 0x240b…14aa | [0x384720e5…](https://sepolia.etherscan.io/tx/0x384720e539ed6a527df6dc40ae6c814c572e38912089330958f70f71d99356ea) |
+| Commit clade.eth | ETHRegistrar 0xf633…a3d3 | [0x78a2ea51…](https://sepolia.etherscan.io/tx/0x78a2ea517e083857a2c2a383f6cdb437f6c5c919356f8fad5aac97a976a838a6) |
+| Register clade.eth (1 year, subregistry = the UserRegistry) | ETHRegistrar 0xf633…a3d3 | [0x17aa71f0…](https://sepolia.etherscan.io/tx/0x17aa71f02cd38289125b3b8d9f6feea79651345385ee0975a20d7431b6571978) |
+| Quant resolver created with its records | [0x987FbCE0ae2f83a3b5C32afA289AC43D192C5d90](https://sepolia.etherscan.io/address/0x987FbCE0ae2f83a3b5C32afA289AC43D192C5d90) | [0x1b117a28…](https://sepolia.etherscan.io/tx/0x1b117a2869282e0d21b72feb0d8e27627f85610660c50803fdae11e6d8412a64) |
+| Register quant.clade.eth | UserRegistry | [0x7b9c0b56…](https://sepolia.etherscan.io/tx/0x7b9c0b563f428e3a7ea199b9a5bd380db4382ee44840dfbbf66ec4bbacca058a) |
+| Forge resolver created with its records | [0x4920cd6C229869bBca80B6462E6519085cC44b4A](https://sepolia.etherscan.io/address/0x4920cd6C229869bBca80B6462E6519085cC44b4A) | [0xa1f8797c…](https://sepolia.etherscan.io/tx/0xa1f8797ca61ffcab67c656be183e0234404740449714db984d2ee7b73f98a0f8) |
+| Register forge.clade.eth | UserRegistry | [0x1542fec8…](https://sepolia.etherscan.io/tx/0x1542fec8eb0be401098f729b9e42acf7738fb81ceff367762bfc447cddc0ca1c) |
+
+Records published per agent:
+- `agent-context`
+- `agent-endpoint[x402]`
+- `eth.clade.price`, `eth.clade.status`, `eth.clade.agent-id`, `eth.clade.hedera-account`
+- the ENSIP-25 ERC-8004 verification key
+- addresses for coin types 60 and 296 (the agent wallet)
+- `payment-preference` = HBAR on Hedera testnet
+
+| Name | Resolves to (through the live Universal Resolver) |
+|---|---|
+| quant.clade.eth | agent 489, Hedera 0.0.11755877, `…/a/quant/decide`, price 5,000,000 tinybar |
+| forge.clade.eth | agent 490, Hedera 0.0.11755878, `…/a/forge/assess`, price 1,000,000 tinybar |
+
+Purchase by ENS name: `pnpm buy quant.clade.eth 0.0.1183558`.
+- **How it ran:** the buyer found Quant only through ENS. It checked the ENS ↔ ERC-8004 ↔ Mirror Node bindings, capped the payment at the ENS price, and paid over x402.
+- **Buyer:** the team's Forge account 0.0.11755878, so this is **internal activity, not external revenue**.
+- **Payments, both Mirror Node `SUCCESS`, both fees paid by Blocky402 0.0.7162784:**
+  - Settlement [0.0.7162784-1796533244-739967362](https://hashscan.io/testnet/transaction/0.0.7162784-1796533244-739967362): 5,000,000 tinybar, 0.0.11755878 → 0.0.11755877.
+  - Quant's own paid inference call to Forge [0.0.7162784-1796533247-476061963](https://hashscan.io/testnet/transaction/0.0.7162784-1796533247-476061963): 1,000,000 tinybar, 0.0.11755877 → 0.0.11755878.
+- **Response:** a SAUCE report with a `REVIEW` assessment and an HBAR forecast.
+
+Checks run:
+- `pnpm preflight`: every #7 row and every ENSv2 contract-code row PASS.
+- `pnpm typecheck`, `pnpm lint`, `pnpm test` (85/85) and `pnpm build` pass.
+
+## #11 Fleet kill switch on HCS (December 6, 2026)
+
+- **Control topic:** [0.0.11757197](https://hashscan.io/testnet/topic/0.0.11757197), created by `pnpm control create` ([tx](https://hashscan.io/testnet/transaction/0.0.11729829-1796534388-553709262)).
+- **Who can post:** only the operator 0.0.11729829. The topic's submit key is the operator key, and the agents also ignore any message whose payer isn't `CLADE_CONTROL_OPERATOR`.
+- **What was tested:** `POST /a/quant/decide` on the public URL, with the agents polling the topic through Mirror Node.
+
+| Time (UTC+5:30) | Action | Result on the public endpoint |
+|---|---|---|
+| 10:50:44 | (before) | HTTP 402 x402 quote |
+| 10:50:52 | `pnpm control pause`: [message #1](https://testnet.mirrornode.hedera.com/api/v1/topics/0.0.11757197/messages/1) · [tx](https://hashscan.io/testnet/transaction/0.0.11729829-1796534440-938542543) | HTTP 503 at 10:50:53 (1 s later) |
+| 10:51:00 | `pnpm control resume`: [message #2](https://testnet.mirrornode.hedera.com/api/v1/topics/0.0.11757197/messages/2) · [tx](https://hashscan.io/testnet/transaction/0.0.11729829-1796534452-520742897) | HTTP 402 quote again at 10:51:03 (3 s later) |
+
+Both control messages were read back from Mirror Node through the same parser the agents use (`mirrorVerified: true`).
