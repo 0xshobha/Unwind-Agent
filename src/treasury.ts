@@ -178,7 +178,7 @@ async function run() {
     deadline: String(deadline), gas: String(gas), gasPrice: String(gasPrice), balanceTinybar: String(balance),
     estimatedFeeTinybar: String(budget.estimatedFee), availableFeeTinybar: String(budget.availableFee),
     feeCapTinybar: String(fees), fundingShortfallTinybar: String(budget.shortfall), overFeeCap: budget.overFeeCap,
-    state: blocked ? "blocked" : "simulated", dryRun: mode === "--send" && execution === "simulate" }, null, 2));
+    state: blocked ? "blocked" : "simulated", dryRun: execution === "simulate" }, null, 2));
   if (blocked) throw new Error("The padded gas estimate exceeds the fee cap or the 10% spending limit");
   if (execution !== "send") return;
 

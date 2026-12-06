@@ -9,7 +9,7 @@ import { decodePaymentRequiredHeader } from "@x402/core/http";
 import type { FacilitatorClient } from "@x402/core/server";
 import { PrivateKey } from "@hiero-ledger/sdk";
 import { createCladeService } from "../src/app.ts";
-import { additionalQuants } from "../src/fleet-config.ts";
+import { additionalQuants, hostedPublicOrigin } from "../src/fleet-config.ts";
 import { openLedger } from "../src/ledger.ts";
 
 test("agents enforce one epoch from a shared selector while retaining separate payment ledgers", async () => {
@@ -180,4 +180,15 @@ test("additional Quant configuration reserves the primary accounts and enforces 
   assert.throws(() => additionalQuants(JSON.stringify([{ ...extra, account: "0.0.11" }]), reserved), /duplicate/);
   assert.throws(() => additionalQuants(JSON.stringify([extra, { ...extra, account: "0.0.13" }]), reserved), /duplicate/);
   assert.throws(() => additionalQuants(JSON.stringify([{ ...extra, priceTinybar: "4499999" }]), reserved), /price/);
+});
+
+
+test("hosted checkout requires its public HTTPS origin and prefers an explicit deployment domain", () => {
+  assert.equal(hostedPublicOrigin({ RENDER_EXTERNAL_URL: "https://demo.example/" }), "https://demo.example");
+  assert.equal(hostedPublicOrigin({ CLADE_PUBLIC_ORIGIN: "https://paid.example", RENDER_EXTERNAL_URL: "https://demo.example" }),
+    "https://paid.example");
+  assert.throws(() => hostedPublicOrigin({}), /public HTTPS origin/);
+  for (const url of ["https://paid.example/dashboard", "http://paid.example", "https://127.0.0.2", "https://[::1]", "https://user@paid.example"]) {
+    assert.throws(() => hostedPublicOrigin({ CLADE_PUBLIC_ORIGIN: url }), /bare, non-loopback HTTPS origin/);
+  }
 });

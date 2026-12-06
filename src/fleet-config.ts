@@ -1,5 +1,21 @@
 import { isEntityId } from "./token-report.ts";
 
+export function hostedPublicOrigin(environment: NodeJS.ProcessEnv): string {
+  const configured = environment.CLADE_PUBLIC_ORIGIN || environment.RENDER_EXTERNAL_URL;
+  let url: URL;
+  try {
+    url = new URL(configured ?? "");
+  } catch {
+    throw new Error("Set CLADE_PUBLIC_ORIGIN or RENDER_EXTERNAL_URL to the public HTTPS origin");
+  }
+  if (url.protocol !== "https:" || url.href !== `${url.origin}/` ||
+      url.hostname === "localhost" || url.hostname.endsWith(".localhost") ||
+      url.hostname.startsWith("127.") || ["[::1]", "0.0.0.0"].includes(url.hostname)) {
+    throw new Error("Hosted Clade requires a bare, non-loopback HTTPS origin");
+  }
+  return url.origin;
+}
+
 export type HostedQuant = { label: string; account: string; privateKey: string; priceTinybar: string };
 
 export function isAdditionalQuantLabel(label: string) {

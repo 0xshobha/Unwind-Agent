@@ -5,11 +5,12 @@ import { isAbsolute, join, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { PrivateKey } from "@hiero-ledger/sdk";
 import { createCladeService } from "./app.ts";
-import { additionalQuants, isAdditionalQuantLabel } from "./fleet-config.ts";
+import { additionalQuants, hostedPublicOrigin, isAdditionalQuantLabel } from "./fleet-config.ts";
 import { openLedger, parseAccountList, type LedgerEntries } from "./ledger.ts";
 import { startEpochWorker } from "./epoch-worker.ts";
 import { ensPriceDelegates } from "./ens-price.ts";
 import { isEntityId } from "./token-report.ts";
+import { treasuryDryRun } from "./treasury-policy.ts";
 
 async function verifyQuantKey(id: string, key: PrivateKey) {
   const wallet = key.publicKey.toEvmAddress().replace(/^0x/i, "");
@@ -24,6 +25,7 @@ async function run() {
   const hosted = argument === "--hosted";
   const input = hosted ? process.env.CLADE_DATA_DIR : argument;
   if (!input || !isAbsolute(input) || extra) throw new Error("Usage: pnpm rehearsal <absolute private setup directory>");
+  const publicOrigin = hosted ? hostedPublicOrigin(process.env) : process.env.CLADE_PUBLIC_ORIGIN;
   const directory = await realpath(input);
   const fromRepo = relative(fileURLToPath(new URL("../", import.meta.url)), directory);
   if (fromRepo !== ".." && !fromRepo.startsWith(`..${sep}`)) {
@@ -64,16 +66,17 @@ async function run() {
         throw new Error("Configure the ENS namespace, Sepolia RPC, price fee cap and market audit topic");
       }
     }
-    const treasury = ["CLADE_TREASURY_AUTO_AMOUNT_TINYBAR", "CLADE_TREASURY_ADDRESS", "CLADE_TREASURY_PRIVATE_KEY",
+    const dryRun = treasuryDryRun(process.env.CLADE_TREASURY_DRY_RUN);
+    const treasury = ["CLADE_TREASURY_AUTO_AMOUNT_TINYBAR", "CLADE_TREASURY_ADDRESS",
       "CLADE_TREASURY_RESERVE_TINYBAR", "CLADE_TREASURY_MAX_FEE_TINYBAR", "CLADE_TREASURY_MIN_SAUCE_ATOMIC"];
     if (treasury.some((name) => process.env[name]) && !treasury.every((name) => process.env[name])) {
-      throw new Error("Configure every treasury limit and the dedicated testnet signer before enabling automated swaps");
+      throw new Error("Configure the treasury address, automated amount, reserve, fee cap and output floor together");
     }
-    if (process.env.CLADE_TREASURY_AUTO_AMOUNT_TINYBAR && ![
-      "CLADE_TREASURY_ADVISERS", "CLADE_TREASURY_HEDERA_ACCOUNT",
+    if (process.env.CLADE_TREASURY_AUTO_AMOUNT_TINYBAR && !dryRun && ![
+      "CLADE_TREASURY_PRIVATE_KEY", "CLADE_TREASURY_ADVISERS", "CLADE_TREASURY_HEDERA_ACCOUNT",
       "CLADE_TREASURY_ADVICE_MAX_TINYBAR", "CLADE_TREASURY_AUDIT_TOPIC",
     ].every((name) => process.env[name])) {
-      throw new Error("Automated swaps require a configured adviser roster, budget, treasury account, and audit topic");
+      throw new Error("Automated swaps require a testnet signer, adviser roster, budget, treasury account, and audit topic");
     }
   }
   const endpoint = process.env.CLADE_LLM_ENDPOINT;
@@ -115,7 +118,7 @@ async function run() {
     CLADE_INDEPENDENT_ACCOUNTS: process.env.CLADE_INDEPENDENT_ACCOUNTS,
     CLADE_SELECTOR_PATH: selectorPath,
     CLADE_SELECTOR_ENFORCE: "1",
-    CLADE_PUBLIC_ORIGIN: process.env.CLADE_PUBLIC_ORIGIN ?? (hosted ? process.env.RENDER_EXTERNAL_URL : undefined),
+    CLADE_PUBLIC_ORIGIN: publicOrigin,
     CLADE_GENEALOGY_TOPIC: process.env.CLADE_GENEALOGY_TOPIC,
     CLADE_HCS_TOPIC: process.env.CLADE_HCS_TOPIC,
     CLADE_CONTROL_TOPIC: process.env.CLADE_CONTROL_TOPIC,

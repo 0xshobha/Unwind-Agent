@@ -3,6 +3,7 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { openLedger } from "./ledger.ts";
 import { epochSeconds } from "./selector.ts";
+import { treasuryDryRun } from "./treasury-policy.ts";
 
 const execute = promisify(execFile);
 type EpochStore = Pick<ReturnType<typeof openLedger>, "epoch" | "epochPublications" | "reserveBudget">;
@@ -36,9 +37,12 @@ export async function runEpochCycle(state: EpochStore, fleet: string, environmen
   if (!ready || !state.epoch(epoch)) return;
   const amount = environment.CLADE_TREASURY_AUTO_AMOUNT_TINYBAR;
   const owner = environment.CLADE_TREASURY_ADDRESS;
-  if (amount && owner && spendingAllowed() && state.reserveBudget(`treasury-epoch:${epoch}`, 1n, 1n, now)) {
-    // Reserve first so a timeout or restart cannot cause another swap for this epoch.
-    await command("./treasury.js", [amount, "--send", owner]);
+  if (!amount || !owner) return;
+  const dryRun = treasuryDryRun(environment.CLADE_TREASURY_DRY_RUN);
+  const attempt = dryRun ? `treasury-simulation:${epoch}` : `treasury-epoch:${epoch}`;
+  if ((dryRun || spendingAllowed()) && state.reserveBudget(attempt, 1n, 1n, now)) {
+    // Reserve before invoking the command so a timeout or restart cannot repeat it.
+    await command("./treasury.js", [amount, dryRun ? "--simulate" : "--send", owner]);
   }
 }
 

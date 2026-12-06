@@ -39,6 +39,33 @@ test("the worker waits for the close, publishes the saved epoch, and does not re
   }
 });
 
+test("an automated treasury simulation leaves the same epoch's live attempt available", async () => {
+  const state = openLedger(":memory:", new Set(), new Set());
+  const now = new Date("2026-12-05T15:01:00Z");
+  state.recordEpoch({ epoch: Math.floor(now.getTime() / 1000 / epochSeconds) - 1, accounts: [], childCandidate: null });
+  const env = {
+    CLADE_TREASURY_AUTO_AMOUNT_TINYBAR: "1000000",
+    CLADE_TREASURY_ADDRESS: "0x1111111111111111111111111111111111111111",
+    CLADE_TREASURY_DRY_RUN: "1",
+  };
+  const calls: string[][] = [];
+  const command = async (script: string, args: string[]) => {
+    assert.equal(script, "./treasury.js");
+    calls.push(args);
+  };
+  try {
+    await runEpochCycle(state, "fleet.json", env, command, now, () => false);
+    await runEpochCycle(state, "fleet.json", env, command, now);
+    assert.deepEqual(calls, [["1000000", "--simulate", env.CLADE_TREASURY_ADDRESS]]);
+    await runEpochCycle(state, "fleet.json", { ...env, CLADE_TREASURY_DRY_RUN: "0" }, command, now, () => false);
+    assert.equal(calls.length, 1);
+    await runEpochCycle(state, "fleet.json", { ...env, CLADE_TREASURY_DRY_RUN: "0" }, command, now);
+    assert.deepEqual(calls.at(-1), ["1000000", "--send", env.CLADE_TREASURY_ADDRESS]);
+  } finally {
+    state.close();
+  }
+});
+
 test("the worker retries an older epoch publication while the newly closed epoch is blocked", async () => {
   const state = openLedger(":memory:", new Set(), new Set());
   const close = new Date("2026-12-05T15:00:00Z");

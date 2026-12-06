@@ -1,12 +1,17 @@
 export const weibarsPerTinybar = 10_000_000_000n;
 
+export function treasuryDryRun(dryRun: string | undefined) {
+  if (dryRun && dryRun !== "0" && dryRun !== "1") throw new Error("CLADE_TREASURY_DRY_RUN must be 0 or 1");
+  return dryRun === "1";
+}
+
 export function treasuryExecutionMode(
   mode: "quote" | "simulate" | "send", amount: bigint, maximum: bigint | undefined, dryRun: string | undefined,
 ) {
   if (mode === "quote") return mode;
-  if (dryRun && dryRun !== "0" && dryRun !== "1") throw new Error("CLADE_TREASURY_DRY_RUN must be 0 or 1");
+  const simulate = treasuryDryRun(dryRun);
   if (maximum !== undefined && amount > maximum) throw new Error("Swap amount exceeds CLADE_TREASURY_MAX_NOTIONAL_TINYBAR");
-  return mode === "send" && dryRun === "1" ? "simulate" : mode;
+  return mode === "send" && simulate ? "simulate" : mode;
 }
 
 export function treasuryFeeBudget(amount: bigint, balance: bigint, reserve: bigint) {
