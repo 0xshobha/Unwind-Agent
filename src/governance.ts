@@ -19,8 +19,9 @@ const executionAbi = parseAbi([
 const lifecycleAbi = parseAbi([
   "event TransactionEvent(uint256 indexed txId, bytes4 indexed functionHash, uint8 status, address indexed requester, address target, bytes32 operationType, bytes32 resultHash)",
 ]);
-const requestSelector = toFunctionSelector(executionAbi[0]);
-const approveSelector = toFunctionSelector(executionAbi[1]);
+// EngineBlox emits TransactionEvent with functionHash = the governed execution selector (UserRegistry.register),
+// not the GuardController handler, for both the PENDING request and the COMPLETED approval (seen on Sepolia).
+const governedSelector = toFunctionSelector("register(string,address,address,address,uint256,uint64)");
 type GovernancePolicy = { account: Address; requester: Address; registry: Address; operationType: Hex };
 type ExecutionReceipt = Pick<TransactionReceipt, "status" | "logs">;
 
@@ -28,7 +29,7 @@ export function governedReceiptId(receipt: ExecutionReceipt, policy: GovernanceP
   const [match, extra] = parseEventLogs({ abi: lifecycleAbi, eventName: "TransactionEvent",
     logs: receipt.logs.filter((log) => getAddress(log.address) === policy.account),
   }).filter(({ args }) =>
-    args.functionHash === (expected ? approveSelector : requestSelector) &&
+    args.functionHash === governedSelector &&
     args.status === (expected ? TxStatus.COMPLETED : TxStatus.PENDING) &&
     getAddress(args.requester) === policy.requester && getAddress(args.target) === policy.registry &&
     args.operationType.toLowerCase() === policy.operationType.toLowerCase() &&
