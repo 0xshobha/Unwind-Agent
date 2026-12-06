@@ -197,7 +197,10 @@ async function run() {
       CLADE_WALLETCONNECT_PROJECT_ID: process.env.CLADE_WALLETCONNECT_PROJECT_ID,
     }, hosted ? process.env.HOST ?? "0.0.0.0" : undefined, true);
     let stopWorker: (() => Promise<void>) | undefined;
-    if (hosted) {
+    // CLADE_EPOCH_WORKER=off runs a standby copy (for example the free Render service) that serves the same agents
+    // but never closes epochs, publishes to HCS, births, retires or swaps, so two hosts cannot act twice.
+    if (hosted && process.env.CLADE_EPOCH_WORKER === "off") console.log(JSON.stringify({ epochWorker: "off (standby host)" }));
+    if (hosted && process.env.CLADE_EPOCH_WORKER !== "off") {
       const roster = join(directory, "hosted-fleet.json");
       await writeFile(roster, JSON.stringify([
         { label: "quant", role: "quant", account: quant.id, price: "5000000", min: "4500000", max: "20000000", ledger: "quant.sqlite", inferenceCapTinybar: String(cap) },

@@ -57,8 +57,9 @@ test("governed approval rejects a different subname, owner, resolver, target, or
 test("Bloxchain proof takes the request ID from the expected account's receipt", () => {
   const policy = { account: "0x5555555555555555555555555555555555555555", requester, registry, operationType: operation } as const;
   const abi = parseAbi(["event TransactionEvent(uint256 indexed txId, bytes4 indexed functionHash, uint8 status, address indexed requester, address target, bytes32 operationType, bytes32 resultHash)"]);
+  // On chain the event carries the governed execution selector, not the GuardController handler.
   const handler = toFunctionSelector("executeWithTimeLock(address,uint256,bytes4,bytes,uint256,bytes32)");
-  const approve = toFunctionSelector("approveTimeLockExecution(uint256)");
+  const governed = toFunctionSelector("register(string,address,address,address,uint256,uint64)");
   function log(functionHash: `0x${string}`, status: number, resultHash = zeroHash) {
     return {
       address: policy.account,
@@ -66,12 +67,13 @@ test("Bloxchain proof takes the request ID from the expected account's receipt",
       data: encodeAbiParameters(parseAbiParameters("uint8, address, bytes32, bytes32"), [status, registry, operation, resultHash]),
     } as Parameters<typeof governedReceiptId>[0]["logs"][number];
   }
-  const request = log(handler, TxStatus.PENDING);
+  const request = log(governed, TxStatus.PENDING);
+  assert.throws(() => governedReceiptId({ status: "success", logs: [log(handler, TxStatus.PENDING)] }, policy), /lifecycle event/);
   const receipt = { status: "success" as const, logs: [request] };
   assert.equal(governedReceiptId(receipt, policy), 7n);
   assert.throws(() => governedReceiptId({ ...receipt, logs: [{ ...request, address: owner }] }, policy), /lifecycle event/);
   assert.throws(() => governedReceiptId({ ...receipt, logs: [request, request] }, policy), /lifecycle event/);
-  const completion = log(approve, TxStatus.COMPLETED, operation);
+  const completion = log(governed, TxStatus.COMPLETED, operation);
   assert.equal(governedReceiptId({ ...receipt, logs: [completion] }, policy, { id: 7n, resultHash: operation }), 7n);
   assert.throws(() => governedReceiptId({ ...receipt, logs: [completion] }, policy, { id: 7n, resultHash: zeroHash }), /lifecycle event/);
 });

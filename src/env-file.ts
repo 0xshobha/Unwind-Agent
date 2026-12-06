@@ -12,7 +12,11 @@ export function isSecretName(name: string) {
 
 function line(name: string, value: string) {
   if (/[\r\n]/.test(value)) throw new Error(`${name} cannot contain a line break`);
-  return `${name}=${/[\s#"'`]/.test(value) ? JSON.stringify(value) : value}`;
+  if (!/[\s#"'`]/.test(value)) return `${name}=${value}`;
+  // Node's --env-file reader keeps single-quoted values literally but does not unescape \" inside double quotes,
+  // so values such as JSON (which contain double quotes) are single-quoted.
+  if (!value.includes("'")) return `${name}='${value}'`;
+  return `${name}=${JSON.stringify(value)}`;
 }
 
 /** Updates public values in .env in place, keeping every other line, comment and order. */
