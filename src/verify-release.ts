@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
-import { birthFeeCap, checkBirthFunding, readBootstrapEvidence } from "./birth-policy.ts";
+import { checkBirthFunding, matchesChildAccount, readBirthEvidence, readBootstrapEvidence } from "./birth-policy.ts";
 import { paidRequestForToken, readHostedHbarQuote } from "./buyer.ts";
 import type { EpochDecision, FleetPublication, FleetSnapshot, LedgerSnapshot } from "./contracts.ts";
 import { gradeForecast, hbarCloses, marketSource, skillFromBrier } from "./forecast.ts";
@@ -200,12 +200,10 @@ export async function verifyRelease(
     ]);
     const parent = epoch.accounts.find((candidate) => candidate.account === item.parent);
     const candidate = checkBirthFunding(epoch, BigInt(parent?.balanceTinybar ?? "0"));
-    const proof = readBootstrapEvidence(record, account, {
-      account: item.account, payer: item.parent, transaction: tx, seedTinybar: item.seedTinybar, label: item.label,
-    });
-    if (!proof || proof.consensusTimestamp !== item.consensusTimestamp || BigInt(proof.feeTinybar) > birthFeeCap ||
+    const proof = readBirthEvidence(record, { ...item, transaction: tx });
+    if (!proof || proof.account !== item.account || proof.timestamp !== item.consensusTimestamp ||
         candidate.parent !== item.parent || candidate.seedTinybar !== item.seedTinybar ||
-        candidate.priceTinybar !== item.priceTinybar || account.evm_address?.toLowerCase() !== item.wallet.toLowerCase()) {
+        candidate.priceTinybar !== item.priceTinybar || !matchesChildAccount(account, item.account, proof.timestamp, item.wallet)) {
       throw new Error(`Parent-funded creation for ${item.account} does not match the selector and Mirror Node`);
     }
     await matchLifecycleMessage(message, "BIRTH", item);
