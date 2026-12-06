@@ -24,9 +24,9 @@
     "identity:register": "node --env-file=.env --experimental-strip-types src/register-identity.ts",
     "build:api": "tsc",
     "dev:web": "pnpm --filter @clade/web dev",
-    "governance:register": "node --experimental-strip-types src/governance.ts",
-    "governance:approve": "node --experimental-strip-types src/governance.ts --approve",
-    "governance:verify": "node --experimental-strip-types src/governance.ts --verify",
+    "governance:register": "node --env-file=.env --experimental-strip-types --no-warnings src/governance.ts",
+    "governance:approve": "node --env-file=.env --experimental-strip-types --no-warnings src/governance.ts --approve",
+    "governance:verify": "node --env-file=.env --experimental-strip-types --no-warnings src/governance.ts --verify",
     "treasury": "node --env-file=.env --experimental-strip-types --no-warnings src/treasury.ts",
     "bootstrap": "node --env-file=.env --experimental-strip-types src/bootstrap.ts",
     "release:verify": "node --experimental-strip-types src/verify-release.ts",
@@ -42,7 +42,9 @@
     "fund": "node --env-file=.env --experimental-strip-types --no-warnings src/fund.ts",
     "fleet:add-quants": "node --env-file=.env --experimental-strip-types --no-warnings src/add-quants.ts",
     "treasury:setup": "node --env-file=.env --experimental-strip-types --no-warnings src/treasury-setup.ts",
-    "ens:delegate": "node --env-file=.env --experimental-strip-types --no-warnings src/ens-delegate.ts"
+    "ens:delegate": "node --env-file=.env --experimental-strip-types --no-warnings src/ens-delegate.ts",
+    "governance:setup": "node --env-file=.env --experimental-strip-types --no-warnings src/governance-setup.ts",
+    "governance:reject": "node --env-file=.env --experimental-strip-types --no-warnings src/governance-reject.ts"
   },
   "dependencies": {
     "@bloxchain/contracts": "2.0.0",
