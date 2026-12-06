@@ -2,7 +2,9 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
+import type { TokenReport } from "../src/contracts.ts";
 import { csvCell, ledgerCsv } from "../src/ledger-csv.ts";
 import { normalizeTransactionId, openLedger, summarizeLedgers, verifyTransfer } from "../src/ledger.ts";
 
@@ -70,6 +72,62 @@ test("pending receipts persist, reconcile idempotently and count only identified
     assert.equal(unclassified.snapshot().externalPayerCount, 0);
     assert.equal(unclassified.snapshot().entries[0]?.classification, "unclassified");
     unclassified.close();
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test("verified wallet evidence stays origin-bound after private report expiry and database reopen", async () => {
+  const directory = mkdtempSync(join(tmpdir(), "clade-checkout-proof-"));
+  const path = join(directory, "ledger.sqlite");
+  const origin = "https://clade.example";
+  const sessionHash = "a".repeat(64);
+  const report = { tokenId: "0.0.1234", name: "Private fixture" } as TokenReport;
+  const now = Math.floor(Date.now() / 1000);
+  const payment = { ...receipt, validStart: now, validThrough: now + 120 };
+  try {
+    const ledger = openLedger(path, new Set(), new Set());
+    try {
+      ledger.saveWalletReport(payment, sessionHash, report, 86_400_000, origin);
+      ledger.record(receipt);
+      assert.equal(ledger.hasVerifiedWalletCheckout(receipt.transaction, origin), false);
+      assert.deepEqual(ledger.recoverWalletReport(receipt.transaction, sessionHash), { report: null });
+      await ledger.reconcileTransactions([receipt.transaction], async () => Response.json({ transactions: [mirror] }));
+      assert.equal(ledger.hasVerifiedWalletCheckout(receipt.transaction, origin), true);
+      assert.equal(ledger.hasVerifiedWalletCheckout(receipt.transaction, "https://other.example"), false);
+    } finally {
+      ledger.close();
+    }
+
+    const oldSchema = new DatabaseSync(path);
+    try {
+      oldSchema.exec("DROP TRIGGER verify_wallet_checkout; DROP TABLE verified_wallet_checkouts");
+    } finally {
+      oldSchema.close();
+    }
+    const migrated = openLedger(path, new Set(), new Set());
+    try {
+      assert.equal(migrated.hasVerifiedWalletCheckout(receipt.transaction, origin), true);
+      assert.deepEqual(migrated.recoverWalletReport(receipt.transaction, sessionHash), { report });
+    } finally {
+      migrated.close();
+    }
+
+    const expire = new DatabaseSync(path);
+    try {
+      expire.exec("UPDATE wallet_reports SET expires_at = 0");
+    } finally {
+      expire.close();
+    }
+    const restarted = openLedger(path, new Set(), new Set());
+    try {
+      restarted.saveWalletReport({ ...payment, transaction: "0.0.3-1796458562-908000387" }, sessionHash, report, 86_400_000, origin);
+      assert.equal(restarted.recoverWalletReport(receipt.transaction, sessionHash), undefined);
+      assert.equal(restarted.hasSettledWalletReport(receipt.transaction, origin), false);
+      assert.equal(restarted.hasVerifiedWalletCheckout(receipt.transaction, origin), true);
+    } finally {
+      restarted.close();
+    }
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }

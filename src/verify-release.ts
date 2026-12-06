@@ -11,7 +11,8 @@ import { ledgerCsv } from "./ledger-csv.ts";
 import { confirmedRetirement, retirementTarget } from "./retirement-policy.ts";
 import { isEntityId } from "./token-report.ts";
 
-type CommerceEvidence = { wallet: string; forge: string };
+type CommerceEvidence = { wallet?: string; forge?: string };
+type SettlementEvidence = { transaction: string; consensusTimestamp: string };
 
 function releaseOrigin(base: string, requireHttps: boolean) {
   const origin = new URL(base);
@@ -123,7 +124,7 @@ export async function verifyRelease(
     }
     walletCheckoutConfigured = true;
   } else if (wallet.status !== 404) throw new Error(`Wallet configuration returned HTTP ${wallet.status}`);
-  if (commerce && !walletCheckoutConfigured) throw new Error("Public checkout evidence requires configured WalletConnect");
+  if (commerce?.wallet && !walletCheckoutConfigured) throw new Error("Public checkout evidence requires configured WalletConnect");
 
   const decision = fleet.decision;
   const publication = fleet.epochPublication;
@@ -256,25 +257,26 @@ export async function verifyRelease(
     }));
   }
 
-  let checkoutEvidence: { wallet: { transaction: string; consensusTimestamp: string }; forge: { transaction: string; consensusTimestamp: string } } | undefined;
-  if (commerce) {
+  let checkoutEvidence: { wallet?: SettlementEvidence; forge?: SettlementEvidence } | undefined;
+  if (commerce?.wallet) {
     const walletTx = normalizeTransactionId(commerce.wallet);
-    const forgeTx = normalizeTransactionId(commerce.forge);
     const reportSale = verified.find((row) => row.transaction === walletTx && row.to === quant && row.kind === "revenue");
+    if (!reportSale?.consensusTimestamp) throw new Error("The wallet transaction is missing from verified Quant revenue");
+    const report = await read<{
+      transaction?: string; consensusTimestamp?: string; walletReport?: boolean; walletCheckout?: boolean;
+    } | null>(local(`/api/ledger/settlements/${walletTx}`), "Wallet report settlement");
+    if (report?.transaction !== walletTx || report.consensusTimestamp !== reportSale.consensusTimestamp ||
+        (report.walletCheckout !== true && report.walletReport !== true)) {
+      throw new Error("The Quant settlement lacks a matching verified wallet checkout");
+    }
+    checkoutEvidence = { wallet: { transaction: walletTx, consensusTimestamp: reportSale.consensusTimestamp } };
+  }
+  if (commerce?.forge) {
+    const forgeTx = normalizeTransactionId(commerce.forge);
     const forgeSale = verified.find((row) => row.transaction === forgeTx && row.to === forge &&
       row.kind === "revenue" && row.classification === "independent");
-    if (!reportSale?.consensusTimestamp) throw new Error("The wallet transaction is missing from verified Quant revenue");
     if (!forgeSale?.consensusTimestamp) throw new Error("The Forge transaction is missing from verified independent revenue");
-    const report = await read<{ transaction?: string; consensusTimestamp?: string; walletReport?: boolean } | null>(
-      local(`/api/ledger/settlements/${walletTx}`), "Wallet report settlement",
-    );
-    if (report?.transaction !== walletTx || report.consensusTimestamp !== reportSale.consensusTimestamp || report.walletReport !== true) {
-      throw new Error("The Quant settlement lacks a matching verified wallet report");
-    }
-    checkoutEvidence = {
-      wallet: { transaction: walletTx, consensusTimestamp: reportSale.consensusTimestamp },
-      forge: { transaction: forgeTx, consensusTimestamp: forgeSale.consensusTimestamp },
-    };
+    checkoutEvidence = { ...checkoutEvidence, forge: { transaction: forgeTx, consensusTimestamp: forgeSale.consensusTimestamp } };
   }
 
   const graded = decision.accounts.filter((agent) => agent.forecastEvidence);
@@ -332,10 +334,10 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       }
       console.log(JSON.stringify(await verifyOutsidePurchase(base, quant, firstSale), null, 2));
     } else {
-      if (!base || !quant || !forge || extra || Boolean(wallet) !== Boolean(outside) || wallet === "" || outside === "") {
-        throw new Error("Usage: pnpm release:verify <origin> <quant-account> <forge-account> [token-id] [--wallet-settlement <tx> --forge-settlement <tx>]");
+      if (!base || !quant || !forge || extra || wallet === "" || outside === "") {
+        throw new Error("Usage: pnpm release:verify <origin> <quant-account> <forge-account> [token-id] [--wallet-settlement <tx>] [--forge-settlement <tx>]");
       }
-      const commerce = wallet && outside ? { wallet, forge: outside } : undefined;
+      const commerce = wallet || outside ? { wallet, forge: outside } : undefined;
       console.log(JSON.stringify(await verifyRelease(base, quant, forge, tokenId, fetch, commerce), null, 2));
     }
   } catch (error) {
