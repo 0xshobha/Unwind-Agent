@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { setTimeout as delay } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import { checkBirthFunding, matchesChildAccount, readBirthEvidence, readBootstrapEvidence } from "./birth-policy.ts";
@@ -25,12 +26,44 @@ function releaseOrigin(base: string, requireHttps: boolean) {
   return origin;
 }
 
+function releaseRequest(get: typeof fetch): typeof fetch {
+  return async (input, init) => {
+    const url = new URL(input instanceof Request ? input.url : input);
+    const method = (init?.method ?? (input instanceof Request ? input.method : "GET")).toUpperCase();
+    const canRetry = method === "GET" || method === "HEAD";
+    const signal = init?.signal ?? (input instanceof Request ? input.signal : undefined);
+
+    async function attempt() {
+      const timeout = AbortSignal.timeout(8_000);
+      return get(input, { ...init, redirect: "error", signal: signal ? AbortSignal.any([signal, timeout]) : timeout });
+    }
+
+    let response: Response | undefined;
+    try {
+      response = await attempt();
+    } catch (error) {
+      if (!canRetry || signal?.aborted) {
+        throw new Error(`Could not read release evidence from ${method} ${url.origin}${url.pathname}`, { cause: error });
+      }
+    }
+    if (response && (!canRetry || signal?.aborted || ![502, 503, 504].includes(response.status) ||
+        response.headers.has("retry-after"))) return response;
+    await response?.body?.cancel().catch(() => undefined);
+    await delay(300, undefined, { signal });
+    try {
+      return await attempt();
+    } catch (error) {
+      throw new Error(`Could not read release evidence from ${method} ${url.origin}${url.pathname} after retry`, { cause: error });
+    }
+  };
+}
+
 export async function verifyOutsidePurchase(base: string, seller: string, transaction: string, get = fetch) {
   const origin = releaseOrigin(base, true);
   if (!isEntityId(seller) || seller === "0.0.0") throw new Error("Use a nonzero Hedera seller account");
   const tx = normalizeTransactionId(transaction);
-  const options = { redirect: "error", signal: AbortSignal.timeout(8_000) } as const;
-  const book = await get(new URL("/api/ledger", origin), options);
+  const request = releaseRequest(get);
+  const book = await request(new URL("/api/ledger", origin));
   if (!book.ok) throw new Error(`Ledger returned HTTP ${book.status}`);
   const snapshot: LedgerSnapshot = await book.json();
   if (!Array.isArray(snapshot?.entries)) throw new Error("Invalid ledger entries");
@@ -42,9 +75,7 @@ export async function verifyOutsidePurchase(base: string, seller: string, transa
       !/^[1-9]\d{0,17}$/.test(receipt.amountTinybar)) {
     throw new Error("The transaction is missing from verified independent revenue for this seller");
   }
-  const transfer = await get(`${testnetMirror}/transactions/${tx}`, {
-    ...options, signal: AbortSignal.timeout(8_000),
-  });
+  const transfer = await request(`${testnetMirror}/transactions/${tx}`);
   if (!transfer.ok) throw new Error(`Mirror Node returned HTTP ${transfer.status}`);
   if (verifyTransfer(await transfer.json(), receipt) !== receipt.consensusTimestamp) {
     throw new Error("The seller receipt does not match Hedera Mirror Node");
@@ -63,9 +94,7 @@ export async function verifyRelease(
   if (![quant, forge, tokenId].every((id) => isEntityId(id) && id !== "0.0.0") || quant === forge) {
     throw new Error("Use distinct nonzero Quant and Forge accounts and a Hedera token ID");
   }
-  const request: typeof fetch = (url, init) => get(url, {
-    ...init, redirect: "error", signal: AbortSignal.timeout(8_000),
-  });
+  const request = releaseRequest(get);
   const local = (path: string) => new URL(path, origin);
   async function read<T>(url: URL | string, label: string): Promise<T> {
     const response = await request(url);

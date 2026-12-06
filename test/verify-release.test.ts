@@ -52,6 +52,8 @@ test("release verification checks the hosted quote, persisted epoch commitment a
   const topic = "0.0.90";
   const publication = (sequence: number) => ({ topic, sequence: String(sequence) });
   let wrongOrigin = false;
+  let forgeTransportFailure = false;
+  let failedForgeAttempts = 0;
   let wrongAmount = false;
   let wrongDigest = false;
   let wrongCandle = false;
@@ -142,7 +144,13 @@ test("release verification checks the hosted quote, persisted epoch commitment a
       default: {
         assert.ok([ `/a/quant/tokens/${token}`, "/a/forge/assess"].includes(url.pathname));
         const isForge = url.pathname === "/a/forge/assess";
-        if (isForge) assert.equal(init?.method, "POST");
+        if (isForge) {
+          assert.equal(init?.method, "POST");
+          if (forgeTransportFailure) {
+            failedForgeAttempts++;
+            throw new TypeError("fixture connection reset");
+          }
+        }
         return new Response(null, { status: 402, headers: {
           "Payment-Required": encodePaymentRequiredHeader({
             x402Version: 2, resource: { url: isForge && wrongOrigin ? "http://127.0.0.1:4038/a/forge/assess" : url.href },
@@ -162,6 +170,10 @@ test("release verification checks the hosted quote, persisted epoch commitment a
   assert.equal(proof.walletCheckoutConfigured, false);
   assert.deepEqual(proof.birthEvidence, []);
   assert.deepEqual(proof.retirementEvidence, []);
+  forgeTransportFailure = true;
+  await assert.rejects(check(), /POST https:\/\/clade\.example\/a\/forge\/assess/);
+  assert.equal(failedForgeAttempts, 1);
+  forgeTransportFailure = false;
   wrongOrigin = true;
   await assert.rejects(check(), /exact resource/);
   wrongOrigin = false;
@@ -216,11 +228,18 @@ test("a first outside sale requires a unique independent receipt and a matching 
     kind: "revenue", classification: "independent", consensusTimestamp: "1796458572.065428595",
   };
   let entries = [receipt];
+  let ledgerReads = 0;
   let mirrorReads = 0;
+  let failure: "status" | "transport" | undefined = "status";
   let credit = 5000000;
   const get: typeof fetch = async (input, init) => {
     assert.equal(init?.redirect, "error");
-    if (String(input) === origin + "/api/ledger") return Response.json({ entries });
+    if (String(input) === origin + "/api/ledger") {
+      ledgerReads++;
+      if (failure === "transport") throw new TypeError("fixture connection reset");
+      if (failure === "status" && ledgerReads === 1) return new Response(null, { status: 503 });
+      return Response.json({ entries });
+    }
     assert.equal(String(input), `https://testnet.mirrornode.hedera.com/api/v1/transactions/${receipt.transaction}`);
     mirrorReads++;
     return Response.json({ transactions: [{
@@ -236,6 +255,11 @@ test("a first outside sale requires a unique independent receipt and a matching 
     origin, transaction: receipt.transaction, buyer: receipt.from, seller: receipt.to,
     amountTinybar: receipt.amountTinybar, consensusTimestamp: receipt.consensusTimestamp, classification: "independent",
   });
+  assert.equal(ledgerReads, 2);
+  failure = "transport";
+  await assert.rejects(verifyOutsidePurchase(origin, receipt.to, receipt.transaction, get), /GET https:\/\/clade\.example\/api\/ledger after retry/);
+  assert.equal(ledgerReads, 4);
+  failure = undefined;
   entries = [{ ...receipt, classification: "team" }];
   await assert.rejects(verifyOutsidePurchase(origin, receipt.to, receipt.transaction, get), /independent revenue/);
   entries = [receipt, receipt];
