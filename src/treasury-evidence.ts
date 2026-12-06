@@ -1,5 +1,7 @@
 import { AccountId } from "@hiero-ledger/sdk";
 import { getAddress, isAddress, type Address } from "viem";
+import type { FleetPublication, TreasurySettlement } from "./contracts.ts";
+import { testnetMirror } from "./hedera-mirror.ts";
 import { isEntityId } from "./token-report.ts";
 
 const timestamp = /^\d{1,12}\.\d{9}$/;
@@ -52,4 +54,30 @@ export function treasurySenderMatches(actual: unknown, owner: Address, account: 
   if (typeof actual !== "string" || !isAddress(actual) || !isEntityId(account)) return false;
   const normalized = getAddress(actual);
   return normalized === owner || normalized === getAddress(`0x${AccountId.fromString(account).toEvmAddress().replace(/^0x/i, "")}`);
+}
+
+export async function verifyTreasuryPublication(
+  swap: TreasurySettlement, publication: FleetPublication, get = fetch,
+) {
+  const { topic, sequence } = publication;
+  if (!isEntityId(topic) || topic === "0.0.0" || !/^[1-9]\d*$/.test(sequence)) {
+    throw new Error("Use a testnet HCS topic ID and a positive message sequence");
+  }
+  const response = await get(`${testnetMirror}/topics/${topic}/messages/${sequence}`, {
+    redirect: "error", signal: AbortSignal.timeout(8000),
+  });
+  if (!response.ok) throw new Error(`Mirror Node could not verify the treasury HCS message (HTTP ${response.status})`);
+  const row = await response.json();
+  if (row?.topic_id !== topic || String(row.sequence_number) !== sequence || typeof row.message !== "string") {
+    throw new Error("Mirror Node returned a different treasury HCS message");
+  }
+  const body = JSON.parse(Buffer.from(row.message, "base64").toString("utf8"));
+  const fields = [
+    "hash", "transaction", "consensusTimestamp", "treasury", "inputTinybar", "receivedSauceAtomic", "chargedFeeTinybar",
+  ] as const;
+  if (body?.v !== 1 || body.event !== "TREASURY_SWAP" || Object.keys(body).length !== fields.length + 2 ||
+      fields.some((field) => body[field] !== swap[field])) {
+    throw new Error("The treasury HCS message does not match the verified swap");
+  }
+  return { topic, sequence };
 }
