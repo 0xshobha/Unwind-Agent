@@ -1,7 +1,8 @@
 import { createHash } from "node:crypto";
+import { setTimeout as delay } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
-import { birthFeeCap, checkBirthFunding, readBootstrapEvidence } from "./birth-policy.ts";
+import { checkBirthFunding, matchesChildAccount, readBirthEvidence, readBootstrapEvidence } from "./birth-policy.ts";
 import { paidRequestForToken, readHostedHbarQuote } from "./buyer.ts";
 import type { EpochDecision, FleetPublication, FleetSnapshot, LedgerSnapshot } from "./contracts.ts";
 import { gradeForecast, hbarCloses, marketSource, skillFromBrier } from "./forecast.ts";
@@ -11,24 +12,89 @@ import { ledgerCsv } from "./ledger-csv.ts";
 import { confirmedRetirement, retirementTarget } from "./retirement-policy.ts";
 import { isEntityId } from "./token-report.ts";
 
-type CommerceEvidence = { wallet: string; forge: string };
+type CommerceEvidence = { wallet?: string; forge?: string };
+type SettlementEvidence = { transaction: string; consensusTimestamp: string };
 
-export async function verifyRelease(
-  base: string, quant: string, forge: string, tokenId: string, get = fetch, commerce?: CommerceEvidence,
-) {
+function releaseOrigin(base: string, requireHttps: boolean) {
   const origin = new URL(base);
   const loopback = ["127.0.0.1", "localhost", "[::1]"].includes(origin.hostname);
   if (origin.href !== `${origin.origin}/` || (origin.protocol !== "https:" &&
       (origin.protocol !== "http:" || !loopback))) {
     throw new Error("Use a bare HTTPS origin or loopback HTTP");
   }
-  if (commerce && (origin.protocol !== "https:" || loopback)) throw new Error("Public checkout evidence requires a non-loopback HTTPS origin");
+  if (requireHttps && (origin.protocol !== "https:" || loopback)) throw new Error("Public checkout evidence requires a non-loopback HTTPS origin");
+  return origin;
+}
+
+function releaseRequest(get: typeof fetch): typeof fetch {
+  return async (input, init) => {
+    const url = new URL(input instanceof Request ? input.url : input);
+    const method = (init?.method ?? (input instanceof Request ? input.method : "GET")).toUpperCase();
+    const canRetry = method === "GET" || method === "HEAD";
+    const signal = init?.signal ?? (input instanceof Request ? input.signal : undefined);
+
+    async function attempt() {
+      const timeout = AbortSignal.timeout(8_000);
+      return get(input, { ...init, redirect: "error", signal: signal ? AbortSignal.any([signal, timeout]) : timeout });
+    }
+
+    let response: Response | undefined;
+    try {
+      response = await attempt();
+    } catch (error) {
+      if (!canRetry || signal?.aborted) {
+        throw new Error(`Could not read release evidence from ${method} ${url.origin}${url.pathname}`, { cause: error });
+      }
+    }
+    if (response && (!canRetry || signal?.aborted || ![502, 503, 504].includes(response.status) ||
+        response.headers.has("retry-after"))) return response;
+    await response?.body?.cancel().catch(() => undefined);
+    await delay(300, undefined, { signal });
+    try {
+      return await attempt();
+    } catch (error) {
+      throw new Error(`Could not read release evidence from ${method} ${url.origin}${url.pathname} after retry`, { cause: error });
+    }
+  };
+}
+
+export async function verifyOutsidePurchase(base: string, seller: string, transaction: string, get = fetch) {
+  const origin = releaseOrigin(base, true);
+  if (!isEntityId(seller) || seller === "0.0.0") throw new Error("Use a nonzero Hedera seller account");
+  const tx = normalizeTransactionId(transaction);
+  const request = releaseRequest(get);
+  const book = await request(new URL("/api/ledger", origin));
+  if (!book.ok) throw new Error(`Ledger returned HTTP ${book.status}`);
+  const snapshot: LedgerSnapshot = await book.json();
+  if (!Array.isArray(snapshot?.entries)) throw new Error("Invalid ledger entries");
+  const matches = snapshot.entries.filter((entry) => entry.transaction === tx);
+  const receipt = matches[0];
+  if (matches.length !== 1 || receipt?.kind !== "revenue" || receipt.classification !== "independent" ||
+      receipt.to !== seller || !receipt.consensusTimestamp || !isEntityId(receipt.from) ||
+      receipt.from === seller || receipt.from === "0.0.0" || typeof receipt.amountTinybar !== "string" ||
+      !/^[1-9]\d{0,17}$/.test(receipt.amountTinybar)) {
+    throw new Error("The transaction is missing from verified independent revenue for this seller");
+  }
+  const transfer = await request(`${testnetMirror}/transactions/${tx}`);
+  if (!transfer.ok) throw new Error(`Mirror Node returned HTTP ${transfer.status}`);
+  if (verifyTransfer(await transfer.json(), receipt) !== receipt.consensusTimestamp) {
+    throw new Error("The seller receipt does not match Hedera Mirror Node");
+  }
+  return {
+    origin: origin.origin, transaction: tx, buyer: receipt.from, seller: receipt.to,
+    amountTinybar: receipt.amountTinybar, consensusTimestamp: receipt.consensusTimestamp,
+    classification: receipt.classification,
+  };
+}
+
+export async function verifyRelease(
+  base: string, quant: string, forge: string, tokenId: string, get = fetch, commerce?: CommerceEvidence,
+) {
+  const origin = releaseOrigin(base, Boolean(commerce));
   if (![quant, forge, tokenId].every((id) => isEntityId(id) && id !== "0.0.0") || quant === forge) {
     throw new Error("Use distinct nonzero Quant and Forge accounts and a Hedera token ID");
   }
-  const request: typeof fetch = (url, init) => get(url, {
-    ...init, redirect: "error", signal: AbortSignal.timeout(8_000),
-  });
+  const request = releaseRequest(get);
   const local = (path: string) => new URL(path, origin);
   async function read<T>(url: URL | string, label: string): Promise<T> {
     const response = await request(url);
@@ -87,7 +153,7 @@ export async function verifyRelease(
     }
     walletCheckoutConfigured = true;
   } else if (wallet.status !== 404) throw new Error(`Wallet configuration returned HTTP ${wallet.status}`);
-  if (commerce && !walletCheckoutConfigured) throw new Error("Public checkout evidence requires configured WalletConnect");
+  if (commerce?.wallet && !walletCheckoutConfigured) throw new Error("Public checkout evidence requires configured WalletConnect");
 
   const decision = fleet.decision;
   const publication = fleet.epochPublication;
@@ -164,12 +230,10 @@ export async function verifyRelease(
     ]);
     const parent = epoch.accounts.find((candidate) => candidate.account === item.parent);
     const candidate = checkBirthFunding(epoch, BigInt(parent?.balanceTinybar ?? "0"));
-    const proof = readBootstrapEvidence(record, account, {
-      account: item.account, payer: item.parent, transaction: tx, seedTinybar: item.seedTinybar, label: item.label,
-    });
-    if (!proof || proof.consensusTimestamp !== item.consensusTimestamp || BigInt(proof.feeTinybar) > birthFeeCap ||
+    const proof = readBirthEvidence(record, { ...item, transaction: tx });
+    if (!proof || proof.account !== item.account || proof.timestamp !== item.consensusTimestamp ||
         candidate.parent !== item.parent || candidate.seedTinybar !== item.seedTinybar ||
-        candidate.priceTinybar !== item.priceTinybar || account.evm_address?.toLowerCase() !== item.wallet.toLowerCase()) {
+        candidate.priceTinybar !== item.priceTinybar || !matchesChildAccount(account, item.account, proof.timestamp, item.wallet)) {
       throw new Error(`Parent-funded creation for ${item.account} does not match the selector and Mirror Node`);
     }
     await matchLifecycleMessage(message, "BIRTH", item);
@@ -220,25 +284,26 @@ export async function verifyRelease(
     }));
   }
 
-  let checkoutEvidence: { wallet: { transaction: string; consensusTimestamp: string }; forge: { transaction: string; consensusTimestamp: string } } | undefined;
-  if (commerce) {
+  let checkoutEvidence: { wallet?: SettlementEvidence; forge?: SettlementEvidence } | undefined;
+  if (commerce?.wallet) {
     const walletTx = normalizeTransactionId(commerce.wallet);
-    const forgeTx = normalizeTransactionId(commerce.forge);
     const reportSale = verified.find((row) => row.transaction === walletTx && row.to === quant && row.kind === "revenue");
+    if (!reportSale?.consensusTimestamp) throw new Error("The wallet transaction is missing from verified Quant revenue");
+    const report = await read<{
+      transaction?: string; consensusTimestamp?: string; walletReport?: boolean; walletCheckout?: boolean;
+    } | null>(local(`/api/ledger/settlements/${walletTx}`), "Wallet report settlement");
+    if (report?.transaction !== walletTx || report.consensusTimestamp !== reportSale.consensusTimestamp ||
+        (report.walletCheckout !== true && report.walletReport !== true)) {
+      throw new Error("The Quant settlement lacks a matching verified wallet checkout");
+    }
+    checkoutEvidence = { wallet: { transaction: walletTx, consensusTimestamp: reportSale.consensusTimestamp } };
+  }
+  if (commerce?.forge) {
+    const forgeTx = normalizeTransactionId(commerce.forge);
     const forgeSale = verified.find((row) => row.transaction === forgeTx && row.to === forge &&
       row.kind === "revenue" && row.classification === "independent");
-    if (!reportSale?.consensusTimestamp) throw new Error("The wallet transaction is missing from verified Quant revenue");
     if (!forgeSale?.consensusTimestamp) throw new Error("The Forge transaction is missing from verified independent revenue");
-    const report = await read<{ transaction?: string; consensusTimestamp?: string; walletReport?: boolean } | null>(
-      local(`/api/ledger/settlements/${walletTx}`), "Wallet report settlement",
-    );
-    if (report?.transaction !== walletTx || report.consensusTimestamp !== reportSale.consensusTimestamp || report.walletReport !== true) {
-      throw new Error("The Quant settlement lacks a matching verified wallet report");
-    }
-    checkoutEvidence = {
-      wallet: { transaction: walletTx, consensusTimestamp: reportSale.consensusTimestamp },
-      forge: { transaction: forgeTx, consensusTimestamp: forgeSale.consensusTimestamp },
-    };
+    checkoutEvidence = { ...checkoutEvidence, forge: { transaction: forgeTx, consensusTimestamp: forgeSale.consensusTimestamp } };
   }
 
   const graded = decision.accounts.filter((agent) => agent.forecastEvidence);
@@ -285,15 +350,23 @@ export async function verifyRelease(
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try {
     const { positionals, values } = parseArgs({ allowPositionals: true,
-      options: { "wallet-settlement": { type: "string" }, "forge-settlement": { type: "string" } },
+      options: { "wallet-settlement": { type: "string" }, "forge-settlement": { type: "string" },
+        "outside-settlement": { type: "string" } },
     });
     const [base, quant, forge, tokenId = "0.0.1183558", extra] = positionals;
-    const { "wallet-settlement": wallet, "forge-settlement": outside } = values;
-    if (!base || !quant || !forge || extra || Boolean(wallet) !== Boolean(outside) || wallet === "" || outside === "") {
-      throw new Error("Usage: pnpm release:verify <origin> <quant-account> <forge-account> [token-id] [--wallet-settlement <tx> --forge-settlement <tx>]");
+    const { "wallet-settlement": wallet, "forge-settlement": outside, "outside-settlement": firstSale } = values;
+    if (firstSale !== undefined) {
+      if (!base || !quant || !firstSale || positionals.length !== 2 || wallet !== undefined || outside !== undefined) {
+        throw new Error("Usage: pnpm release:verify <origin> <seller-account> --outside-settlement <tx>");
+      }
+      console.log(JSON.stringify(await verifyOutsidePurchase(base, quant, firstSale), null, 2));
+    } else {
+      if (!base || !quant || !forge || extra || wallet === "" || outside === "") {
+        throw new Error("Usage: pnpm release:verify <origin> <quant-account> <forge-account> [token-id] [--wallet-settlement <tx>] [--forge-settlement <tx>]");
+      }
+      const commerce = wallet || outside ? { wallet, forge: outside } : undefined;
+      console.log(JSON.stringify(await verifyRelease(base, quant, forge, tokenId, fetch, commerce), null, 2));
     }
-    const commerce = wallet && outside ? { wallet, forge: outside } : undefined;
-    console.log(JSON.stringify(await verifyRelease(base, quant, forge, tokenId, fetch, commerce), null, 2));
   } catch (error) {
     console.error(error instanceof Error ? error.message : "Clade release check failed");
     process.exitCode = 1;

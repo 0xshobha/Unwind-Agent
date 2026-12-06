@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
-import { createReadStream } from "node:fs";
-import { chmod, lstat, mkdir, readFile, readdir, realpath, writeFile } from "node:fs/promises";
+import { constants, createReadStream } from "node:fs";
+import { chmod, copyFile, lstat, mkdir, readFile, readdir, realpath, rmdir, unlink, writeFile } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, sep } from "node:path";
 import { backup, DatabaseSync } from "node:sqlite";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -79,21 +79,59 @@ export async function verifyDataSnapshot(directory: string): Promise<Manifest> {
   return manifest as Manifest;
 }
 
-async function run() {
-  const [source, destination, extra] = process.argv.slice(2);
-  if (!source || !destination || extra || !isAbsolute(destination) || (source !== "--verify" && !isAbsolute(source))) {
-    throw new Error("Usage: pnpm data:snapshot <absolute-data-dir> <new-absolute-snapshot-dir> or pnpm data:snapshot --verify <absolute-snapshot-dir>");
+export async function restoreDataSnapshot(source: string, destination: string): Promise<Manifest> {
+  const manifest = await verifyDataSnapshot(source);
+  await mkdir(destination, { mode: 0o700 });
+  const copied: string[] = [];
+  try {
+    for (const { name, sha256 } of manifest.files) {
+      const target = join(destination, name);
+      await copyFile(join(source, name), target, constants.COPYFILE_EXCL);
+      copied.push(target);
+      await chmod(target, 0o600);
+      if (await checksum(target) !== sha256) throw new Error(`Restored file failed checksum for ${name}`);
+      checkDatabase(target);
+    }
+    return manifest;
+  } catch (error) {
+    await Promise.allSettled(copied.map((path) => unlink(path)));
+    await rmdir(destination).catch(() => undefined);
+    throw error;
   }
-  if (source === "--verify") {
-    const manifest = await verifyDataSnapshot(destination);
-    console.log(JSON.stringify({ verified: true, files: manifest.files.map(({ name }) => name) }));
-    return;
-  }
+}
+
+async function privateTarget(destination: string) {
   const repo = fileURLToPath(new URL("../", import.meta.url));
   const parent = await realpath(dirname(destination));
   const target = join(parent, basename(destination));
   const fromRepo = relative(repo, target);
-  if (fromRepo !== ".." && !fromRepo.startsWith(`..${sep}`)) throw new Error("Use a private snapshot directory outside the repository");
+  if (fromRepo !== ".." && !fromRepo.startsWith(`..${sep}`)) {
+    throw new Error("Use a private data directory outside the repository");
+  }
+  return target;
+}
+
+async function run() {
+  const [source, destination, restoreDestination, extra] = process.argv.slice(2);
+  const restoring = source === "--restore";
+  const verifying = source === "--verify";
+  if (!source || !destination || extra || !isAbsolute(destination) ||
+      (restoring ? !restoreDestination || !isAbsolute(restoreDestination) : restoreDestination !== undefined) ||
+      (!restoring && !verifying && !isAbsolute(source))) {
+    throw new Error("Usage: pnpm data:snapshot <data-dir> <new-snapshot-dir>, --verify <snapshot-dir>, or --restore <snapshot-dir> <new-data-dir>; use absolute paths");
+  }
+  if (verifying) {
+    const manifest = await verifyDataSnapshot(destination);
+    console.log(JSON.stringify({ verified: true, files: manifest.files.map(({ name }) => name) }));
+    return;
+  }
+  if (restoring && restoreDestination) {
+    const target = await privateTarget(restoreDestination);
+    const manifest = await restoreDataSnapshot(await realpath(destination), target);
+    console.log(JSON.stringify({ restored: target, files: manifest.files.map(({ name }) => name) }));
+    return;
+  }
+  const target = await privateTarget(destination);
   const manifest = await createDataSnapshot(await realpath(source), target);
   console.log(JSON.stringify({ snapshot: target, files: manifest.files.map(({ name }) => name) }));
 }

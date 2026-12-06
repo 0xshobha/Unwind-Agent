@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { publishLifecycle, runEpochCycle } from "../src/epoch-worker.ts";
+import { publishLifecycle, publishTreasuryAudit, runEpochCycle } from "../src/epoch-worker.ts";
 import { openLedger } from "../src/ledger.ts";
 import { epochSeconds } from "../src/selector.ts";
 
@@ -11,7 +11,7 @@ test("the worker waits for the close, publishes the saved epoch, and does not re
   const topic = "0.0.20";
   const transaction = "0.0.21-1796462050-320372104";
   const environment = { CLADE_GENEALOGY_TOPIC: topic, CLADE_TREASURY_AUTO_AMOUNT_TINYBAR: "1000000",
-    CLADE_TREASURY_ADDRESS: "0x1111111111111111111111111111111111111111" };
+    CLADE_TREASURY_ADDRESS: "0x1111111111111111111111111111111111111111", CLADE_TREASURY_DRY_RUN: "false" };
   const called: string[] = [];
   async function command(script: string, args: string[]) {
     called.push(script);
@@ -34,6 +34,32 @@ test("the worker waits for the close, publishes the saved epoch, and does not re
     assert.deepEqual(called, ["./run-selector.js", "./hcs.js", "./treasury.js"]);
     await runEpochCycle(state, "fleet.json", environment, command, ready);
     assert.equal(called.length, 3);
+  } finally {
+    state.close();
+  }
+});
+
+test("an automated treasury simulation leaves the same epoch's live attempt available", async () => {
+  const state = openLedger(":memory:", new Set(), new Set());
+  const now = new Date("2026-12-05T15:01:00Z");
+  state.recordEpoch({ epoch: Math.floor(now.getTime() / 1000 / epochSeconds) - 1, accounts: [], childCandidate: null });
+  const env = {
+    CLADE_TREASURY_AUTO_AMOUNT_TINYBAR: "1000000",
+    CLADE_TREASURY_ADDRESS: "0x1111111111111111111111111111111111111111",
+  };
+  const calls: string[][] = [];
+  const command = async (script: string, args: string[]) => {
+    assert.equal(script, "./treasury.js");
+    calls.push(args);
+  };
+  try {
+    await runEpochCycle(state, "fleet.json", env, command, now, () => false);
+    await runEpochCycle(state, "fleet.json", env, command, now);
+    assert.deepEqual(calls, [["1000000", "--simulate", env.CLADE_TREASURY_ADDRESS]]);
+    await runEpochCycle(state, "fleet.json", { ...env, CLADE_TREASURY_DRY_RUN: "false" }, command, now, () => false);
+    assert.equal(calls.length, 1);
+    await runEpochCycle(state, "fleet.json", { ...env, CLADE_TREASURY_DRY_RUN: "false" }, command, now);
+    assert.deepEqual(calls.at(-1), ["1000000", "--send", env.CLADE_TREASURY_ADDRESS]);
   } finally {
     state.close();
   }
@@ -92,4 +118,35 @@ test("the worker publishes verified lifecycle records and continues to retiremen
     assert.deepEqual(called, ["birth", "retirement"]);
     assert.equal(state.retirements(topic)[0]?.publication?.sequence, "7");
   } finally { state.close(); }
+});
+
+test("a settled market decision publishes even when reconciliation and the swap publication fail", async () => {
+  const treasury = openLedger(":memory:", new Set(), new Set());
+  const topic = "0.0.20";
+  const hash = `0x${"11".repeat(32)}`;
+  const owner = "0x2222222222222222222222222222222222222222";
+  const timestamp = "1796462052.320372104";
+  const calls: string[] = [];
+  try {
+    treasury.noteTreasurySwap(hash, owner, 100n, 50n, 5n);
+    treasury.confirmTreasurySwap({
+      hash, transaction: "0.0.21-1796462050-320372104", treasury: "0.0.21",
+      consensusTimestamp: timestamp, inputTinybar: "100", receivedSauceAtomic: "55", chargedFeeTinybar: "4",
+    });
+    treasury.recordMarketEvent("decision:5", timestamp, { event: "DECISION", epoch: 5, guard: "abstained" });
+    const lookup = { ...treasury, async reconcile() { throw new Error("Receipt lookup unavailable"); } };
+    await assert.rejects(publishTreasuryAudit(lookup, topic, async (script, [kind]) => {
+      assert.equal(script, "./hcs.js");
+      assert.ok(kind);
+      calls.push(kind);
+      if (kind === "treasury") throw new Error("Swap publication pending");
+      const hcsTx = "0.0.21-1796462060-320372104";
+      assert.equal(treasury.marketPublications.prepare(topic, "decision:5", hcsTx, Uint8Array.of(1)), true);
+      assert.equal(treasury.marketPublications.complete(topic, "decision:5", hcsTx, "7"), true);
+    }), /Swap publication pending/);
+    assert.deepEqual(calls, ["treasury", "market"]);
+    assert.equal(treasury.treasuryPublications.next(topic)?.entry.hash, hash);
+    assert.equal(treasury.marketPublications.next(topic), undefined);
+    assert.equal(treasury.publishedTreasuryDecisions(topic)[0]?.publication.sequence, "7");
+  } finally { treasury.close(); }
 });

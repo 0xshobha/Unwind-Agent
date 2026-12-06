@@ -5,7 +5,7 @@ import { encodePaymentRequiredHeader } from "@x402/core/http";
 import type { EpochDecision, FleetBirth, FleetRetirement, LedgerEntry } from "../src/contracts.ts";
 import { gradeForecast, marketSource, skillFromBrier } from "../src/forecast.ts";
 import { ledgerCsv } from "../src/ledger-csv.ts";
-import { verifyRelease } from "../src/verify-release.ts";
+import { verifyOutsidePurchase, verifyRelease } from "../src/verify-release.ts";
 
 test("release verification checks the hosted quote, persisted epoch commitment and recent settlement evidence", async () => {
   const origin = "https://clade.example";
@@ -52,11 +52,13 @@ test("release verification checks the hosted quote, persisted epoch commitment a
   const topic = "0.0.90";
   const publication = (sequence: number) => ({ topic, sequence: String(sequence) });
   let wrongOrigin = false;
+  let forgeTransportFailure = false;
+  let failedForgeAttempts = 0;
   let wrongAmount = false;
   let wrongDigest = false;
   let wrongCandle = false;
   let walletConfigured = false;
-  let walletReportReady = false;
+  let walletCheckoutReady = false;
   let forgeClassification: LedgerEntry["classification"] = "independent";
   let showLifecycle = false;
   let wrongBirthWallet = false;
@@ -137,12 +139,18 @@ test("release verification checks the hosted quote, persisted epoch commitment a
       case "/api/ledger": return Response.json({ externalPayerCount: forgeClassification === "independent" ? 1 : 0, entries: entries() });
       case "/api/ledger.csv": return new Response(ledgerCsv(entries()));
       case `/api/ledger/settlements/${walletSale.transaction}`: return Response.json({
-        transaction: walletSale.transaction, consensusTimestamp: walletSale.consensusTimestamp, walletReport: walletReportReady,
+        transaction: walletSale.transaction, consensusTimestamp: walletSale.consensusTimestamp, walletCheckout: walletCheckoutReady,
       });
       default: {
         assert.ok([ `/a/quant/tokens/${token}`, "/a/forge/assess"].includes(url.pathname));
         const isForge = url.pathname === "/a/forge/assess";
-        if (isForge) assert.equal(init?.method, "POST");
+        if (isForge) {
+          assert.equal(init?.method, "POST");
+          if (forgeTransportFailure) {
+            failedForgeAttempts++;
+            throw new TypeError("fixture connection reset");
+          }
+        }
         return new Response(null, { status: 402, headers: {
           "Payment-Required": encodePaymentRequiredHeader({
             x402Version: 2, resource: { url: isForge && wrongOrigin ? "http://127.0.0.1:4038/a/forge/assess" : url.href },
@@ -162,6 +170,10 @@ test("release verification checks the hosted quote, persisted epoch commitment a
   assert.equal(proof.walletCheckoutConfigured, false);
   assert.deepEqual(proof.birthEvidence, []);
   assert.deepEqual(proof.retirementEvidence, []);
+  forgeTransportFailure = true;
+  await assert.rejects(check(), /POST https:\/\/clade\.example\/a\/forge\/assess/);
+  assert.equal(failedForgeAttempts, 1);
+  forgeTransportFailure = false;
   wrongOrigin = true;
   await assert.rejects(check(), /exact resource/);
   wrongOrigin = false;
@@ -180,9 +192,12 @@ test("release verification checks the hosted quote, persisted epoch commitment a
   await assert.rejects(verifyRelease("http://127.0.0.1:4037", quant, forge, token, get, commerce), /non-loopback HTTPS/);
   await assert.rejects(checkout(), /configured WalletConnect/);
   walletConfigured = true;
-  await assert.rejects(checkout(), /lacks a matching verified wallet report/);
-  walletReportReady = true;
+  await assert.rejects(checkout(), /lacks a matching verified wallet checkout/);
+  walletCheckoutReady = true;
   forgeClassification = "team";
+  assert.deepEqual((await verifyRelease(origin, quant, forge, token, get, { wallet: walletSale.transaction })).checkoutEvidence, {
+    wallet: { transaction: walletSale.transaction, consensusTimestamp: walletSale.consensusTimestamp },
+  });
   await assert.rejects(checkout(), /missing from verified independent revenue/);
   forgeClassification = "independent";
   assert.deepEqual((await checkout()).checkoutEvidence, {
@@ -204,4 +219,53 @@ test("release verification checks the hosted quote, persisted epoch commitment a
   wrongDeathMessage = false;
   wrongHistoricalDigest = true;
   await assert.rejects(check(), /saved epoch JSON does not match its HCS commitment/);
+});
+
+test("a first outside sale requires a unique independent receipt and a matching Mirror Node transfer", async () => {
+  const origin = "https://clade.example";
+  const receipt: LedgerEntry = {
+    transaction: "0.0.3-1796458561-908000387", from: "0.0.13", to: "0.0.11", amountTinybar: "5000000",
+    kind: "revenue", classification: "independent", consensusTimestamp: "1796458572.065428595",
+  };
+  let entries = [receipt];
+  let ledgerReads = 0;
+  let mirrorReads = 0;
+  let failure: "status" | "transport" | undefined = "status";
+  let credit = 5000000;
+  const get: typeof fetch = async (input, init) => {
+    assert.equal(init?.redirect, "error");
+    if (String(input) === origin + "/api/ledger") {
+      ledgerReads++;
+      if (failure === "transport") throw new TypeError("fixture connection reset");
+      if (failure === "status" && ledgerReads === 1) return new Response(null, { status: 503 });
+      return Response.json({ entries });
+    }
+    assert.equal(String(input), `https://testnet.mirrornode.hedera.com/api/v1/transactions/${receipt.transaction}`);
+    mirrorReads++;
+    return Response.json({ transactions: [{
+      transaction_id: receipt.transaction, result: "SUCCESS", name: "CRYPTOTRANSFER", scheduled: false,
+      nonce: 0, consensus_timestamp: receipt.consensusTimestamp, token_transfers: [], nft_transfers: [],
+      transfers: [
+        { account: receipt.from, amount: -5000000, is_approval: false },
+        { account: receipt.to, amount: credit, is_approval: false },
+      ],
+    }] });
+  };
+  assert.deepEqual(await verifyOutsidePurchase(origin, receipt.to, "0.0.3@1796458561.908000387", get), {
+    origin, transaction: receipt.transaction, buyer: receipt.from, seller: receipt.to,
+    amountTinybar: receipt.amountTinybar, consensusTimestamp: receipt.consensusTimestamp, classification: "independent",
+  });
+  assert.equal(ledgerReads, 2);
+  failure = "transport";
+  await assert.rejects(verifyOutsidePurchase(origin, receipt.to, receipt.transaction, get), /GET https:\/\/clade\.example\/api\/ledger after retry/);
+  assert.equal(ledgerReads, 4);
+  failure = undefined;
+  entries = [{ ...receipt, classification: "team" }];
+  await assert.rejects(verifyOutsidePurchase(origin, receipt.to, receipt.transaction, get), /independent revenue/);
+  entries = [receipt, receipt];
+  await assert.rejects(verifyOutsidePurchase(origin, receipt.to, receipt.transaction, get), /independent revenue/);
+  assert.equal(mirrorReads, 1);
+  entries = [receipt];
+  credit = 4999999;
+  await assert.rejects(verifyOutsidePurchase(origin, receipt.to, receipt.transaction, get), /does not match Hedera/);
 });

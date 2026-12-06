@@ -1,12 +1,14 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { decodePaymentSignatureHeader, encodePaymentRequiredHeader, encodePaymentResponseHeader } from "@x402/core/http";
 import { PrivateKey, Transaction } from "@hiero-ledger/sdk";
-import { guardAdviceBudget, guardTreasurySwap, treasuryGasBudget } from "../src/treasury-policy.ts";
+import { guardAdviceBudget, guardTreasurySwap, treasuryExecutionMode, treasuryGasBudget } from "../src/treasury-policy.ts";
 import { normalizeTransactionId, openLedger } from "../src/ledger.ts";
+import { verifyTreasuryDecision, verifyTreasuryPublication } from "../src/treasury-evidence.ts";
 import { collectVerifiedAdvice } from "../src/treasury-advice.ts";
 import { marketSource } from "../src/forecast.ts";
 
@@ -36,6 +38,16 @@ function recordOpinions(ledger: ReturnType<typeof openLedger>, epoch: number) {
   }
 }
 
+test("treasury dry run stops sends and the notional ceiling blocks simulation and send", () => {
+  assert.equal(treasuryExecutionMode("send", 8n, 8n, "true"), "simulate");
+  assert.equal(treasuryExecutionMode("send", 8n, 8n, "false"), "send");
+  assert.equal(treasuryExecutionMode("quote", 9n, 8n, undefined), "quote");
+  assert.throws(() => treasuryExecutionMode("send", 9n, 8n, "false"), /exceeds CLADE_TREASURY_MAX_NOTIONAL/);
+  assert.throws(() => treasuryExecutionMode("simulate", 9n, 8n, undefined), /exceeds CLADE_TREASURY_MAX_NOTIONAL/);
+  assert.equal(treasuryExecutionMode("send", 8n, 8n, undefined), "simulate");
+  assert.throws(() => treasuryExecutionMode("send", 8n, 8n, "0"), /must be true or false/);
+});
+
 test("treasury uses the higher of the strategy floor and the slippage floor", () => {
   assert.equal(guardTreasurySwap(base).amountOutMin, 990n);
   assert.equal(guardTreasurySwap({ ...base, minimumFloor: 996n }).amountOutMin, 996n);
@@ -55,6 +67,75 @@ test("treasury rounds gas fees up to tinybars and reports separate cap and fundi
     estimatedFee: 2n, availableFee: 2n, shortfall: 0n, overFeeCap: true,
   });
   assert.throws(() => treasuryGasBudget({ ...input, gasPrice: 0n }), /valid Hedera gas estimate/);
+});
+
+test("treasury accepts only the HCS publication for the exact verified swap", async () => {
+  const swap = {
+    hash: `0x${"12".repeat(32)}`, transaction: "0.0.11-1796479543-123723679",
+    consensusTimestamp: "1796479547.337067097", treasury: "0.0.12", inputTinybar: "1000",
+    receivedSauceAtomic: "550", chargedFeeTinybar: "2",
+  };
+  const publication = { topic: "0.0.10", sequence: "9" };
+  const response = (patch: object = {}, sequence = 9) => async (url: URL | RequestInfo, init?: RequestInit) => {
+    assert.match(String(url), /\/topics\/0\.0\.10\/messages\/9$/);
+    assert.equal(init?.redirect, "error");
+    return Response.json({
+      topic_id: publication.topic, sequence_number: sequence, message: Buffer.from(
+        JSON.stringify({ v: 1, event: "TREASURY_SWAP", ...swap, ...patch }),
+      ).toString("base64"),
+    });
+  };
+  assert.deepEqual(await verifyTreasuryPublication(swap, publication, response()), publication);
+  await assert.rejects(verifyTreasuryPublication(swap, publication, response({ chargedFeeTinybar: "3" })), /does not match/);
+  await assert.rejects(verifyTreasuryPublication(swap, publication, response({ event: "DECISION" })), /does not match/);
+  await assert.rejects(verifyTreasuryPublication(swap, publication, response({}, 8)), /different treasury HCS message/);
+  await assert.rejects(verifyTreasuryPublication(swap, { ...publication, sequence: "0" }, response()), /positive message sequence/);
+});
+
+test("a paid treasury decision binds an indexed HCS message, two earlier advice transfers, and the swap", async () => {
+  const swap = {
+    hash: `0x${"12".repeat(32)}`, transaction: "0.0.11-1796479549-123723679",
+    consensusTimestamp: "1796479550.337067097", treasury, inputTinybar: "1000",
+    receivedSauceAtomic: "550", chargedFeeTinybar: "2",
+  };
+  const publication = { topic: "0.0.10", sequence: "9" };
+  const event = {
+    v: 1, event: "DECISION", guard: "passed", epoch: 42, swap: swap.hash,
+    amountTinybar: swap.inputTinybar, feeCapTinybar: "3", minimumSauceAtomic: "500",
+    opinions, payments: payments.map(({ transaction }) => transaction),
+  };
+  const mirror = (patch: object = {}, adviceGet = treasuryMirror): typeof fetch => async (url, init) => {
+    assert.equal(init?.redirect, "error");
+    if (String(url).endsWith("/topics/0.0.10/messages/9")) {
+      return Response.json({
+        topic_id: publication.topic, sequence_number: 9, consensus_timestamp: "1796479560.337067097",
+        message: Buffer.from(JSON.stringify({ ...event, ...patch })).toString("base64"),
+      });
+    }
+    return adviceGet(url, init);
+  };
+  const proof = await verifyTreasuryDecision(swap, publication, mirror());
+  assert.equal(proof.epoch, 42);
+  assert.deepEqual(proof.payments.map(({ transaction }) => transaction), event.payments);
+  await assert.rejects(verifyTreasuryDecision(swap, publication, mirror({ minimumSauceAtomic: "551" })), /guard limits/);
+  await assert.rejects(verifyTreasuryDecision(swap, publication, mirror({ payments: [event.payments[0], event.payments[0]] })), /distinct payments/);
+  await assert.rejects(verifyTreasuryDecision(swap, publication, mirror({
+    opinions: [opinions[0], { ...opinions[1], amountTinybar: "4500001" }],
+  })), /verified transfer before the swap/);
+  await assert.rejects(verifyTreasuryDecision(swap, publication, mirror({}, async (url) => {
+    const body = await (await treasuryMirror(url)).json();
+    body.transactions[0].consensus_timestamp = swap.consensusTimestamp;
+    return Response.json(body);
+  })), /verified transfer before the swap/);
+});
+
+test("treasury rejects extra send arguments before making a request", () => {
+  const result = spawnSync(process.execPath, ["--experimental-strip-types", "src/treasury.ts",
+    "5000000", "--send", `0x${"12".repeat(20)}`, "--dry-run"], {
+    encoding: "utf8", timeout: 4000, env: { ...process.env, CLADE_HEDERA_RPC: "http://127.0.0.1:1" },
+  });
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /Usage: pnpm treasury/);
 });
 
 test("the paid decision and swap enter the HCS outbox once with all verified links", async () => {

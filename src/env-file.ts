@@ -1,5 +1,6 @@
-import { readFile, rename, writeFile } from "node:fs/promises";
+import { open, readFile, rename, unlink, writeFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
+import { parseEnv } from "node:util";
 
 export const envPath = fileURLToPath(new URL("../.env", import.meta.url));
 
@@ -24,7 +25,7 @@ export async function setEnvValues(values: Record<string, string>, path = envPat
   for (const name of Object.keys(values)) {
     if (isSecretName(name)) throw new Error(`${name} is a secret; the operator must set it by hand`);
   }
-  await writeValues(values, path);
+  await withEnvLock(path, async () => writeValues(values, path, await readEnv(path)));
 }
 
 /**
@@ -32,34 +33,64 @@ export async function setEnvValues(values: Record<string, string>, path = envPat
  * Never overwrites an existing value and never prints anything.
  */
 export async function storeGeneratedSecrets(values: Record<string, string>, path = envPath) {
-  const text = await readFile(path, "utf8").catch(() => { throw new Error("Create .env from .env.example first"); });
-  const pending: Record<string, string> = {};
-  for (const [name, value] of Object.entries(values)) {
-    if (!isSecretName(name)) throw new Error(`${name} is not a secret name`);
-    const current = new RegExp(`^${name}=(.*)$`, "m").exec(text)?.[1]?.trim().replace(/^(['"])(.*)\1$/, "$2");
-    if (current && current !== value) throw new Error(`${name} already holds a different value; refusing to overwrite it`);
-    if (!current) pending[name] = value;
-  }
-  if (Object.keys(pending).length) await writeValues(pending, path);
+  await withEnvLock(path, async () => {
+    const text = await readEnv(path);
+    const pending: Record<string, string> = {};
+    for (const [name, value] of Object.entries(values)) {
+      const current = generatedSecret(text, name);
+      if (current && current !== value) throw new Error(`${name} already holds a different value; refusing to overwrite it`);
+      if (!current) pending[name] = value;
+    }
+    if (Object.keys(pending).length) await writeValues(pending, path, text);
+  });
 }
 
-async function writeValues(values: Record<string, string>, path: string) {
+export async function updateGeneratedSecret(name: string, update: (current: string | undefined) => string, path = envPath) {
+  return withEnvLock(path, async () => {
+    const text = await readEnv(path);
+    const current = generatedSecret(text, name);
+    const value = update(current);
+    if (value !== current) await writeValues({ [name]: value }, path, text);
+    return value;
+  });
+}
+
+function generatedSecret(text: string, name: string) {
+  if (!/^[A-Z][A-Z0-9_]*$/.test(name) || !isSecretName(name)) throw new Error(`${name} is not a secret name`);
+  return parseEnv(text)[name];
+}
+
+async function readEnv(path: string) {
+  return readFile(path, "utf8").catch(() => { throw new Error("Create .env from .env.example first"); });
+}
+
+async function withEnvLock<T>(path: string, write: () => Promise<T>) {
+  const lockPath = `${path}.lock`;
+  const lock = await open(lockPath, "wx", 0o600).catch((cause: NodeJS.ErrnoException) => {
+    if (cause.code !== "EEXIST") throw cause;
+    throw new Error("Another setup command is writing .env. Retry after it finishes.", { cause });
+  });
+  try {
+    return await write();
+  } finally {
+    await lock.close();
+    await unlink(lockPath);
+  }
+}
+
+async function writeValues(values: Record<string, string>, path: string, text: string) {
   const names = Object.keys(values);
   for (const name of names) {
     if (!/^[A-Z][A-Z0-9_]*$/.test(name)) throw new Error(`Invalid environment variable name: ${name}`);
   }
-  let text: string;
-  try { text = await readFile(path, "utf8"); } catch {
-    throw new Error("Create .env from .env.example first");
-  }
   const newline = text.includes("\r\n") ? "\r\n" : "\n";
   const pending = new Set(names);
-  const lines = text.split(/\r?\n/).map((current) => {
-    const name = /^([A-Z][A-Z0-9_]*)=/.exec(current)?.[1];
+  const lines = text.split(/\r?\n/).reverse().map((current) => {
+    const name = /^\s*(?:export\s+)?([A-Z][A-Z0-9_]*)\s*=/.exec(current)?.[1];
     if (!name || !pending.has(name)) return current;
     pending.delete(name);
     return line(name, values[name] ?? "");
-  });
+  }).reverse();
   if (pending.size) {
     while (lines.length && lines.at(-1) === "") lines.pop();
     lines.push("", "# Written by Clade scripts", ...[...pending].map((name) => line(name, values[name] ?? "")), "");

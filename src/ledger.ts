@@ -147,6 +147,23 @@ export function openLedger(path: string, team: ReadonlySet<string>, independent:
       tx TEXT PRIMARY KEY REFERENCES wallet_reports(tx) ON DELETE CASCADE,
       origin TEXT NOT NULL
     ) STRICT;
+    CREATE TABLE IF NOT EXISTS verified_wallet_checkouts (
+      tx TEXT PRIMARY KEY REFERENCES settlements(tx) ON DELETE CASCADE,
+      origin TEXT NOT NULL
+    ) STRICT;
+    CREATE TRIGGER IF NOT EXISTS verify_wallet_checkout AFTER UPDATE OF consensus_timestamp ON settlements
+    WHEN OLD.consensus_timestamp IS NULL AND NEW.consensus_timestamp IS NOT NULL AND NEW.kind = 'revenue'
+    BEGIN
+      INSERT OR IGNORE INTO verified_wallet_checkouts (tx, origin)
+      SELECT r.tx, o.origin FROM wallet_reports r JOIN wallet_report_origins o ON o.tx = r.tx
+      WHERE r.tx = NEW.tx AND r.sender = NEW.sender AND r.recipient = NEW.recipient AND r.tinybar = NEW.tinybar;
+    END;
+    INSERT OR IGNORE INTO verified_wallet_checkouts (tx, origin)
+    SELECT r.tx, o.origin FROM wallet_reports r
+    JOIN wallet_report_origins o ON o.tx = r.tx
+    JOIN settlements s ON s.tx = r.tx AND s.sender = r.sender AND s.recipient = r.recipient
+      AND s.tinybar = r.tinybar AND s.kind = 'revenue'
+    WHERE s.consensus_timestamp IS NOT NULL;
     CREATE TABLE IF NOT EXISTS selector_epochs (
       epoch INTEGER PRIMARY KEY,
       decision TEXT NOT NULL
@@ -395,6 +412,8 @@ export function openLedger(path: string, team: ReadonlySet<string>, independent:
     WHERE r.tx = ? AND o.origin = ? AND r.expires_at > ? AND s.consensus_timestamp IS NOT NULL
   `);
 
+  const getVerifiedWalletCheckout = db.prepare("SELECT 1 FROM verified_wallet_checkouts WHERE tx = ? AND origin = ?");
+
   const reserve = db.prepare(`
     INSERT INTO daily_budget (bucket, day, used) VALUES (?, ?, ?)
     ON CONFLICT(bucket, day) DO UPDATE SET used = used + excluded.used
@@ -441,7 +460,7 @@ export function openLedger(path: string, team: ReadonlySet<string>, independent:
   const listBootstraps = db.prepare("SELECT evidence FROM fleet_bootstraps ORDER BY consensus_timestamp DESC LIMIT 30");
   const existingBootstrap = db.prepare("SELECT evidence FROM fleet_bootstraps WHERE tx = ? OR label = ? OR account = ?");
   const saveBootstrap = db.prepare("INSERT INTO fleet_bootstraps VALUES (?, ?, ?, ?, ?) ON CONFLICT DO NOTHING");
-  const birthByAgent = db.prepare("SELECT epoch FROM fleet_births WHERE label = ? OR account = ?");
+  const birthByAgent = db.prepare("SELECT label, account, consensus_timestamp, price FROM fleet_births WHERE label = ? OR account = ?");
   const confirmBirth = db.prepare(`
     UPDATE fleet_births SET account = ?, consensus_timestamp = ?
     WHERE epoch = ? AND tx = ? AND account IS NULL
@@ -827,6 +846,9 @@ export function openLedger(path: string, team: ReadonlySet<string>, independent:
     hasSettledWalletReport(transaction: string, origin: string, now = Date.now()) {
       return Boolean(hasSettledWalletReport.get(transaction, origin, now));
     },
+    hasVerifiedWalletCheckout(transaction: string, origin: string) {
+      return Boolean(getVerifiedWalletCheckout.get(transaction, origin));
+    },
     pendingEnsPrices() {
       return ensPrices.all().map((row) => ({
         label: row.label as string, epoch: row.epoch as number, hash: row.hash as `0x${string}`,
@@ -1025,6 +1047,18 @@ export function openLedger(path: string, team: ReadonlySet<string>, independent:
     },
     pendingBirths() {
       return pendingBirths.all().map(birth);
+    },
+    hostedQuantBirthPrice(label: string, account: string) {
+      const records = birthByAgent.all(label, account);
+      if (records.some((item) => item.label !== label || item.account !== account || !item.consensus_timestamp)) {
+        throw new Error("Hosted Quant does not match a confirmed parent-funded birth");
+      }
+      const bootstraps = existingBootstrap.all("", label, account);
+      if (bootstraps.some((row) => {
+        const item = JSON.parse(row.evidence as string) as FleetBootstrap;
+        return item.label !== label || item.account !== account;
+      })) throw new Error("Hosted Quant does not match its recorded team-funded addition");
+      return records[0]?.price as string | undefined;
     },
     bootstraps(topic?: string) {
       return listBootstraps.all().map((row) => {

@@ -1,7 +1,7 @@
 import { pathToFileURL } from "node:url";
 import official from "@bloxchain/contracts/official-deployed-addresses.json" with { type: "json" };
 import { BasicFactory, GuardController, SecureOwnable, getOfficialBasicMint, resolveOfficialNetwork, TxStatus, type TxRecord } from "@bloxchain/sdk";
-import { concatHex, createPublicClient, createWalletClient, decodeFunctionData, encodeFunctionData, getAddress, http, isHash, isHex, parseAbi, parseEventLogs, size, sliceHex, toFunctionSelector, zeroAddress, type Address, type Hex, type Transaction, type TransactionReceipt } from "viem";
+import { concatHex, createPublicClient, createWalletClient, decodeFunctionData, decodeFunctionResult, encodeFunctionData, getAddress, http, isHash, isHex, parseAbi, parseEventLogs, size, sliceHex, toFunctionSelector, zeroAddress, type Address, type Hex, type Transaction, type TransactionReceipt } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import { sepolia } from "viem/chains";
 
@@ -69,6 +69,20 @@ export function assertRegistryWhitelist(targets: Address[], registry: Address) {
   }
 }
 
+export async function simulateEnsRegistration(
+  call: (input: { account: Address; to: Address; data: Hex }) => Promise<{ data?: Hex }>,
+  account: Address, registry: Address, parameters: Hex,
+) {
+  try {
+    const { data } = await call({ account, to: registry, data: concatHex([registrationSelector, parameters]) });
+    if (!data || decodeFunctionResult({ abi: registryAbi, functionName: "register", data }) === 0n) {
+      throw new Error("ENS registry did not return a subname token ID");
+    }
+  } catch (cause) {
+    throw new Error("The configured ENS registry did not accept the registration from the Bloxchain account", { cause });
+  }
+}
+
 export function inspectRegistration(record: TxRecord, expected: {
   id: bigint; label: string; owner: Address; resolver: Address; registry: Address; requester: Address; operation: Hex;
 }, chainTime: bigint) {
@@ -90,6 +104,30 @@ export function inspectRegistration(record: TxRecord, expected: {
   if (status !== TxStatus.PENDING) throw new Error("Bloxchain request is neither pending nor completed");
   if (expiry <= chainTime || expiry <= record.releaseTime) throw new Error("ENS registration expires before approval can succeed");
   return { state: chainTime < record.releaseTime ? "held" : "ready", expiry } as const;
+}
+
+export async function pendingRegistration(
+  controller: Pick<GuardController, "getPendingTransactions" | "getTransaction">,
+  expected: Omit<Parameters<typeof inspectRegistration>[1], "id">, chainTime: bigint,
+) {
+  let matching: { requestId: bigint; releaseTime: bigint; expiry: bigint; state: "held" | "ready" } | undefined;
+  for (const id of await controller.getPendingTransactions()) {
+    const record = await controller.getTransaction(id);
+    const { params } = record;
+    if (record.status !== TxStatus.PENDING || getAddress(params.target) !== expected.registry ||
+        params.executionSelector !== registrationSelector) continue;
+    const decoded = decodeFunctionData({ abi: registryAbi, data: concatHex([registrationSelector, params.executionParams]) });
+    if (decoded.functionName !== "register" || decoded.args[0] !== expected.label || decoded.args[5] <= chainTime) continue;
+    if (matching) throw new Error("Multiple pending Bloxchain requests already claim this ENS label");
+    let inspected;
+    try {
+      inspected = inspectRegistration(record, { ...expected, id }, chainTime);
+    } catch (cause) {
+      throw new Error(`Pending Bloxchain request #${id} already claims this ENS label with different terms`, { cause });
+    }
+    if (inspected.state !== "completed") matching = { requestId: id, releaseTime: record.releaseTime, ...inspected };
+  }
+  return matching;
 }
 
 function setting(name: string) {
@@ -130,8 +168,22 @@ async function register(args: string[]) {
     throw new Error("Deploy the ENS registry and permissioned resolver first");
   }
   if (delay >= registrationLifetime) throw new Error("The Bloxchain release time must precede the ENS registration expiry");
-  const call = registrationCall(label, getAddress(owner), getAddress(resolver), block.timestamp);
+  const ownerAddress = getAddress(owner);
+  const resolverAddress = getAddress(resolver);
+  const call = registrationCall(label, ownerAddress, resolverAddress, block.timestamp);
   assertRegistryWhitelist(await controller.getFunctionWhitelistTargets(call.selector), registry);
+  const pending = await pendingRegistration(controller, {
+    label, owner: ownerAddress, resolver: resolverAddress, registry, requester, operation: operationType,
+  }, block.timestamp);
+  if (pending) {
+    console.log(JSON.stringify({
+      chainId: sepolia.id, account, registry, label, owner: ownerAddress, resolver: resolverAddress,
+      requestId: String(pending.requestId), releaseTime: String(pending.releaseTime),
+      expiry: String(pending.expiry), state: pending.state,
+    }, null, 2));
+    return;
+  }
+  await simulateEnsRegistration(client.call, account, registry, call.parameters);
 
   const execution = [registry, 0n, call.selector, call.parameters, registrationGas, operationType] as const;
   const simulation = await client.simulateContract({
@@ -154,7 +206,7 @@ async function register(args: string[]) {
   const hash = await wallet.writeContract({ ...simulation.request, account: signer });
   console.log(JSON.stringify({ hash, state: "submitted" }));
   await client.waitForTransactionReceipt({ hash, timeout: 60_000 });
-  console.log(JSON.stringify(await registrationProof(hash, label, getAddress(owner), getAddress(resolver), undefined, {
+  console.log(JSON.stringify(await registrationProof(hash, label, ownerAddress, resolverAddress, undefined, {
     account, requester, registry, operationType, client, controller,
   }), null, 2));
 }
@@ -251,6 +303,8 @@ async function approve(args: string[]) {
 
   const sender = getAddress(setting("CLADE_BLOX_APPROVER"));
   if (sender === requester || sender === zeroAddress) throw new Error("Use an approver wallet separate from the requester");
+  // The outer approval can return an ID even when the target call fails.
+  await simulateEnsRegistration(client.call, account, registry, record.params.executionParams);
   const execution = [id] as const;
   const simulation = await client.simulateContract({
     account: sender, address: account, abi: executionAbi, functionName: "approveTimeLockExecution", args: execution,

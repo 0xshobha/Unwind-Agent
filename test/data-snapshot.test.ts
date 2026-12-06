@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
-import { createDataSnapshot, verifyDataSnapshot } from "../src/data-snapshot.ts";
+import { createDataSnapshot, restoreDataSnapshot, verifyDataSnapshot } from "../src/data-snapshot.ts";
 
 test("a hosted snapshot includes committed SQLite WAL data and rejects altered backups", async () => {
   const source = await mkdtemp(join(tmpdir(), "clade-snapshot-"));
@@ -33,8 +33,19 @@ test("a hosted snapshot includes committed SQLite WAL data and rejects altered b
       finally { restored.close(); }
     }
     await assert.rejects(createDataSnapshot(source, target), /already exists/);
+    const destination = join(source, "restore");
+    assert.deepEqual(await restoreDataSnapshot(target, destination), manifest);
+    assert.deepEqual((await readdir(destination)).sort(), [...names].sort());
+    if (posix) assert.equal((await stat(destination)).mode & 0o777, 0o700);
+    const restoredRuntime = new DatabaseSync(join(destination, "quant.sqlite"), { readOnly: true });
+    try { assert.equal(restoredRuntime.prepare("SELECT value FROM test_value").get()?.value, "quant.sqlite"); }
+    finally { restoredRuntime.close(); }
+    await assert.rejects(restoreDataSnapshot(target, destination), /already exists/);
     await appendFile(join(target, "quant.sqlite"), "modified");
     await assert.rejects(verifyDataSnapshot(target), /checksum failed/);
+    const refused = join(source, "refused");
+    await assert.rejects(restoreDataSnapshot(target, refused), /checksum failed/);
+    assert.ok(!(await readdir(source)).includes("refused"));
   } finally {
     for (const db of databases) db.close();
     await rm(source, { recursive: true, force: true });

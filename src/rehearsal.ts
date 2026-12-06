@@ -5,11 +5,12 @@ import { isAbsolute, join, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { PrivateKey } from "@hiero-ledger/sdk";
 import { createCladeService } from "./app.ts";
-import { additionalQuants, isAdditionalQuantLabel } from "./fleet-config.ts";
+import { additionalQuants, hostedPublicOrigin, isAdditionalQuantLabel } from "./fleet-config.ts";
 import { openLedger, parseAccountList, type LedgerEntries } from "./ledger.ts";
 import { startEpochWorker } from "./epoch-worker.ts";
 import { ensPriceDelegates } from "./ens-price.ts";
 import { isEntityId } from "./token-report.ts";
+import { treasuryDryRun } from "./treasury-policy.ts";
 
 async function verifyQuantKey(id: string, key: PrivateKey) {
   const wallet = key.publicKey.toEvmAddress().replace(/^0x/i, "");
@@ -24,6 +25,7 @@ async function run() {
   const hosted = argument === "--hosted";
   const input = hosted ? process.env.CLADE_DATA_DIR : argument;
   if (!input || !isAbsolute(input) || extra) throw new Error("Usage: pnpm rehearsal <absolute private setup directory>");
+  const publicOrigin = hosted ? hostedPublicOrigin(process.env) : process.env.CLADE_PUBLIC_ORIGIN;
   const directory = await realpath(input);
   const fromRepo = relative(fileURLToPath(new URL("../", import.meta.url)), directory);
   if (fromRepo !== ".." && !fromRepo.startsWith(`..${sep}`)) {
@@ -64,16 +66,18 @@ async function run() {
         throw new Error("Configure the ENS namespace, Sepolia RPC, price fee cap and market audit topic");
       }
     }
-    const treasury = ["CLADE_TREASURY_AUTO_AMOUNT_TINYBAR", "CLADE_TREASURY_ADDRESS", "CLADE_TREASURY_PRIVATE_KEY",
-      "CLADE_TREASURY_RESERVE_TINYBAR", "CLADE_TREASURY_MAX_FEE_TINYBAR", "CLADE_TREASURY_MIN_SAUCE_ATOMIC"];
+    const dryRun = treasuryDryRun(process.env.CLADE_TREASURY_DRY_RUN);
+    const treasury = ["CLADE_TREASURY_AUTO_AMOUNT_TINYBAR", "CLADE_TREASURY_ADDRESS",
+      "CLADE_TREASURY_RESERVE_TINYBAR", "CLADE_TREASURY_MAX_FEE_TINYBAR", "CLADE_TREASURY_MIN_SAUCE_ATOMIC",
+      "CLADE_TREASURY_MAX_NOTIONAL_TINYBAR"];
     if (treasury.some((name) => process.env[name]) && !treasury.every((name) => process.env[name])) {
-      throw new Error("Configure every treasury limit and the dedicated testnet signer before enabling automated swaps");
+      throw new Error("Configure the treasury address, automated amount, reserve, fee cap, output floor and notional cap together");
     }
-    if (process.env.CLADE_TREASURY_AUTO_AMOUNT_TINYBAR && ![
-      "CLADE_TREASURY_ADVISERS", "CLADE_TREASURY_HEDERA_ACCOUNT",
+    if (process.env.CLADE_TREASURY_AUTO_AMOUNT_TINYBAR && !dryRun && ![
+      "CLADE_TREASURY_PRIVATE_KEY", "CLADE_TREASURY_ADVISERS", "CLADE_TREASURY_HEDERA_ACCOUNT",
       "CLADE_TREASURY_ADVICE_MAX_TINYBAR", "CLADE_TREASURY_AUDIT_TOPIC",
     ].every((name) => process.env[name])) {
-      throw new Error("Automated swaps require a configured adviser roster, budget, treasury account, and audit topic");
+      throw new Error("Automated swaps require a testnet signer, adviser roster, budget, treasury account, and audit topic");
     }
   }
   const endpoint = process.env.CLADE_LLM_ENDPOINT;
@@ -87,12 +91,22 @@ async function run() {
   const url = (port: number) => `http://127.0.0.1:${port}`;
   const loopbackOrigin = new URL(url(quantPort));
   const cap = 1_000_000n;
-  const additions = hosted ? additionalQuants(process.env.CLADE_ADDITIONAL_QUANTS, new Set([payer, quant.id, forge.id])) : [];
   const additionalApps = new Map<string, Awaited<ReturnType<typeof createCladeService>>["app"]>();
   const selectorPath = join(directory, "selector.sqlite");
-  const selector = hosted ? openLedger(selectorPath, new Set(), new Set()) : undefined;
-  const retired = selector?.retiredAccounts() ?? [];
-  selector?.close();
+  const { additions, retired } = (() => {
+    if (!hosted) return { additions: [], retired: [] };
+    const selector = openLedger(selectorPath, new Set(), new Set());
+    try {
+      return {
+        additions: additionalQuants(
+          process.env.CLADE_ADDITIONAL_QUANTS, new Set([payer, quant.id, forge.id]), selector.hostedQuantBirthPrice,
+        ),
+        retired: selector.retiredAccounts(),
+      };
+    } finally {
+      selector.close();
+    }
+  })();
   const retiredLabels = new Set(retired.map(({ label }) => label));
   const retiredAccounts = new Set(retired.map(({ account }) => account));
   if (additions.some(({ label, account }) => retiredLabels.has(label) || retiredAccounts.has(account))) {
@@ -105,7 +119,7 @@ async function run() {
     CLADE_INDEPENDENT_ACCOUNTS: process.env.CLADE_INDEPENDENT_ACCOUNTS,
     CLADE_SELECTOR_PATH: selectorPath,
     CLADE_SELECTOR_ENFORCE: "1",
-    CLADE_PUBLIC_ORIGIN: process.env.CLADE_PUBLIC_ORIGIN ?? (hosted ? process.env.RENDER_EXTERNAL_URL : undefined),
+    CLADE_PUBLIC_ORIGIN: publicOrigin,
     CLADE_GENEALOGY_TOPIC: process.env.CLADE_GENEALOGY_TOPIC,
     CLADE_HCS_TOPIC: process.env.CLADE_HCS_TOPIC,
     CLADE_CONTROL_TOPIC: process.env.CLADE_CONTROL_TOPIC,
@@ -169,6 +183,9 @@ async function run() {
       CLADE_PAY_TO: forge.id, CLADE_PRICE_TINYBAR: String(cap), CLADE_LEDGER_PATH: join(directory, "forge.sqlite"),
       CLADE_LLM_ENDPOINT: endpoint, CLADE_LLM_MODEL: model, CLADE_LLM_API_KEY: process.env.CLADE_LLM_API_KEY,
       CLADE_LLM_DAILY_CALL_LIMIT: calls,
+      CLADE_LLM_FALLBACK_ENDPOINT: process.env.CLADE_LLM_FALLBACK_ENDPOINT,
+      CLADE_LLM_FALLBACK_MODEL: process.env.CLADE_LLM_FALLBACK_MODEL,
+      CLADE_LLM_FALLBACK_API_KEY: process.env.CLADE_LLM_FALLBACK_API_KEY,
     });
     fleetLedgers.push(forgeService.ledgerEntries);
     for (const agent of additions) {

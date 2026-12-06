@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { TxStatus, type TxRecord } from "@bloxchain/sdk";
-import { decodeAbiParameters, encodeAbiParameters, encodeEventTopics, parseAbi, parseAbiParameters, toFunctionSelector, zeroAddress, zeroHash } from "viem";
-import { assertRegistryWhitelist, governedReceiptId, inspectRegistration, registrationCall } from "../src/governance.ts";
+import { concatHex, decodeAbiParameters, encodeAbiParameters, encodeEventTopics, parseAbi, parseAbiParameters, toFunctionSelector, zeroAddress, zeroHash } from "viem";
+import { assertRegistryWhitelist, governedReceiptId, inspectRegistration, pendingRegistration, registrationCall, simulateEnsRegistration } from "../src/governance.ts";
 
 const owner = "0x1111111111111111111111111111111111111111";
 const resolver = "0x2222222222222222222222222222222222222222";
@@ -36,6 +36,40 @@ const record: TxRecord = {
   message: zeroHash, resultHash: zeroHash,
   payment: { recipient: zeroAddress, nativeTokenAmount: 0n, erc20TokenAddress: zeroAddress, erc20TokenAmount: 0n },
 };
+
+test("request preparation reuses a matching pending registration and rejects conflicting terms", async () => {
+  const other = registrationCall("quant-other", owner, resolver, 1_000n);
+  const records = new Map([
+    [7n, record],
+    [8n, { ...record, txId: 8n, params: { ...record.params, executionParams: other.parameters } }],
+  ]);
+  const controller = {
+    async getPendingTransactions() { return [...records.keys()]; },
+    async getTransaction(id: bigint) { return records.get(id)!; },
+  };
+  assert.deepEqual(await pendingRegistration(controller, expected, 1_899n), {
+    requestId: 7n, releaseTime: 1_900n, expiry: call.expiry, state: "held",
+  });
+  assert.equal((await pendingRegistration(controller, expected, 1_900n))?.state, "ready");
+  await assert.rejects(pendingRegistration(controller, { ...expected, owner: requester }, 1_900n), /request #7 already claims/);
+  assert.equal(await pendingRegistration(controller, expected, call.expiry), undefined);
+  records.set(9n, { ...record, txId: 9n });
+  await assert.rejects(pendingRegistration(controller, expected, 1_900n), /Multiple pending Bloxchain requests/);
+});
+
+test("governance requires the exact ENS registry call to succeed as the Bloxchain account", async () => {
+  const account = "0x5555555555555555555555555555555555555555";
+  await simulateEnsRegistration(async (request) => {
+    assert.deepEqual(request, { account, to: registry, data: concatHex([call.selector, call.parameters]) });
+    return { data: encodeAbiParameters(parseAbiParameters("uint256"), [42n]) };
+  }, account, registry, call.parameters);
+  await assert.rejects(simulateEnsRegistration(async () => {
+    throw new Error("The registry rejected the registration");
+  }, account, registry, call.parameters), /ENS registry did not accept/);
+  await assert.rejects(simulateEnsRegistration(
+    async () => ({ data: "0x" }), account, registry, call.parameters,
+  ), /ENS registry did not accept/);
+});
 
 test("governed approvals use the chain release boundary and current Bloxchain status", () => {
   assert.equal(inspectRegistration(record, expected, 1_899n).state, "held");
