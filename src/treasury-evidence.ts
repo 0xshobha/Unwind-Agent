@@ -1,7 +1,8 @@
 import { AccountId } from "@hiero-ledger/sdk";
 import { getAddress, isAddress, type Address } from "viem";
-import type { FleetPublication, TreasurySettlement } from "./contracts.ts";
+import type { FleetPublication, Settlement, TreasurySettlement } from "./contracts.ts";
 import { testnetMirror } from "./hedera-mirror.ts";
+import { normalizeTransactionId, verifyTransfer } from "./ledger.ts";
 import { isEntityId } from "./token-report.ts";
 
 const timestamp = /^\d{1,12}\.\d{9}$/;
@@ -56,9 +57,7 @@ export function treasurySenderMatches(actual: unknown, owner: Address, account: 
   return normalized === owner || normalized === getAddress(`0x${AccountId.fromString(account).toEvmAddress().replace(/^0x/i, "")}`);
 }
 
-export async function verifyTreasuryPublication(
-  swap: TreasurySettlement, publication: FleetPublication, get = fetch,
-) {
+async function treasuryMessage(publication: FleetPublication, get: typeof fetch) {
   const { topic, sequence } = publication;
   if (!isEntityId(topic) || topic === "0.0.0" || !/^[1-9]\d*$/.test(sequence)) {
     throw new Error("Use a testnet HCS topic ID and a positive message sequence");
@@ -71,7 +70,13 @@ export async function verifyTreasuryPublication(
   if (row?.topic_id !== topic || String(row.sequence_number) !== sequence || typeof row.message !== "string") {
     throw new Error("Mirror Node returned a different treasury HCS message");
   }
-  const body = JSON.parse(Buffer.from(row.message, "base64").toString("utf8"));
+  return { body: JSON.parse(Buffer.from(row.message, "base64").toString("utf8")), observedAt: row.consensus_timestamp };
+}
+
+export async function verifyTreasuryPublication(
+  swap: TreasurySettlement, publication: FleetPublication, get = fetch,
+) {
+  const { body } = await treasuryMessage(publication, get);
   const fields = [
     "hash", "transaction", "consensusTimestamp", "treasury", "inputTinybar", "receivedSauceAtomic", "chargedFeeTinybar",
   ] as const;
@@ -79,5 +84,47 @@ export async function verifyTreasuryPublication(
       fields.some((field) => body[field] !== swap[field])) {
     throw new Error("The treasury HCS message does not match the verified swap");
   }
-  return { topic, sequence };
+  return publication;
+}
+
+const positiveAmount = (value: unknown): value is string => typeof value === "string" && /^[1-9]\d{0,17}$/.test(value);
+const consensusNanos = (value: string) => BigInt(value.replace(".", ""));
+
+export async function verifyTreasuryDecision(swap: TreasurySettlement, publication: FleetPublication, get = fetch) {
+  const { body, observedAt } = await treasuryMessage(publication, get);
+  if (body?.v !== 1 || body.event !== "DECISION" || body.guard !== "passed" || body.swap !== swap.hash ||
+      !Number.isSafeInteger(body.epoch) || body.epoch < 0 || body.amountTinybar !== swap.inputTinybar ||
+      !positiveAmount(body.feeCapTinybar) || BigInt(swap.chargedFeeTinybar) > BigInt(body.feeCapTinybar) ||
+      !positiveAmount(body.minimumSauceAtomic) || BigInt(swap.receivedSauceAtomic) < BigInt(body.minimumSauceAtomic) ||
+      typeof observedAt !== "string" || !timestamp.test(observedAt) ||
+      consensusNanos(observedAt) <= consensusNanos(swap.consensusTimestamp) ||
+      !Array.isArray(body.opinions) || body.opinions.length !== 2 || !Array.isArray(body.payments) || body.payments.length !== 2) {
+    throw new Error("The treasury HCS decision does not match the verified swap and guard limits");
+  }
+  const opinions: Settlement[] = body.opinions.map((opinion: Record<string, unknown> | null) => {
+    if (!opinion || typeof opinion.transaction !== "string" || typeof opinion.account !== "string" ||
+        !isEntityId(opinion.account) || opinion.account === "0.0.0" || opinion.account === swap.treasury ||
+        !positiveAmount(opinion.amountTinybar)) throw new Error("Invalid adviser receipt in treasury HCS decision");
+    return {
+      transaction: normalizeTransactionId(opinion.transaction), from: swap.treasury,
+      to: opinion.account, amountTinybar: opinion.amountTinybar, kind: "cost" as const,
+    };
+  });
+  const [first, second] = opinions;
+  if (!first || !second || first.to === second.to || first.transaction === second.transaction ||
+      !opinions.every(({ transaction }) => body.payments.includes(transaction))) {
+    throw new Error("The decision must link distinct payments to two different advisers");
+  }
+  const receipts = await Promise.all(opinions.map(async (payment) => {
+    const response = await get(`${testnetMirror}/transactions/${payment.transaction}`, {
+      redirect: "error", signal: AbortSignal.timeout(8000),
+    });
+    if (!response.ok) throw new Error(`Mirror Node could not verify advice payment ${payment.transaction} (HTTP ${response.status})`);
+    const consensusTimestamp = verifyTransfer(await response.json(), payment);
+    if (!consensusTimestamp || consensusNanos(consensusTimestamp) >= consensusNanos(swap.consensusTimestamp)) {
+      throw new Error(`Advice payment ${payment.transaction} does not match a verified transfer before the swap`);
+    }
+    return { transaction: payment.transaction, recipient: payment.to, amountTinybar: payment.amountTinybar, consensusTimestamp };
+  }));
+  return { publication, epoch: body.epoch as number, payments: receipts };
 }

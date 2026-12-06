@@ -8,9 +8,9 @@
     "node": ">=22"
   },
   "scripts": {
-    "dev": "node --watch --experimental-strip-types src/server.ts",
-    "build": "tsc && pnpm --filter @clade/web build",
-    "start": "node dist/server.js",
+    "dev": "node init && node --watch --experimental-strip-types src/server.ts",
+    "build": "node init && tsc && pnpm --filter @clade/web build",
+    "start": "node init && node dist/server.js",
     "test": "node --experimental-strip-types --test test/*.test.ts",
     "buy": "node --experimental-strip-types src/buy.ts",
     "publish:hcs": "node --experimental-strip-types src/hcs.ts",
@@ -22,8 +22,8 @@
     "ens:setup": "node --env-file=.env --experimental-strip-types src/ens-setup.ts",
     "control": "node --env-file=.env --experimental-strip-types --no-warnings src/control.ts",
     "identity:register": "node --env-file=.env --experimental-strip-types src/register-identity.ts",
-    "build:api": "tsc",
-    "dev:web": "pnpm --filter @clade/web dev",
+    "build:api": "node init && tsc",
+    "dev:web": "node init && pnpm --filter @clade/web dev",
     "governance:register": "node --env-file=.env --experimental-strip-types --no-warnings src/governance.ts",
     "governance:approve": "node --env-file=.env --experimental-strip-types --no-warnings src/governance.ts --approve",
     "governance:verify": "node --env-file=.env --experimental-strip-types --no-warnings src/governance.ts --verify",

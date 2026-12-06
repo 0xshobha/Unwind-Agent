@@ -5,7 +5,7 @@ import { identityClient } from "./identity.ts";
 import { openLedger } from "./ledger.ts";
 import { exceedsCombinedTreasuryBudget, guardAdviceBudget, guardTreasurySwap, treasuryExecutionMode, treasuryGasBudget, weibarsPerTinybar } from "./treasury-policy.ts";
 import { adviceVote, chooseAdvisers, collectVerifiedAdvice, TreasuryAdviceError } from "./treasury-advice.ts";
-import { treasurySenderMatches, treasuryTransferEvidence, verifyTreasuryPublication } from "./treasury-evidence.ts";
+import { treasurySenderMatches, treasuryTransferEvidence, verifyTreasuryDecision, verifyTreasuryPublication } from "./treasury-evidence.ts";
 import { createControlTopic } from "./control-topic.ts";
 import { isEntityId } from "./token-report.ts";
 import { saucerswapFactory, saucerswapPath, saucerswapPool, saucerswapRouter } from "./saucerswap.ts";
@@ -109,14 +109,17 @@ async function run() {
   }
   if (amountInput === "--verify") {
     const [flag, topic, sequence] = extra;
-    if (!mode || !ownerInput || (extra.length && (flag !== "--hcs" || !topic || !sequence || extra.length !== 3))) {
-      throw new Error("Usage: pnpm treasury --verify <transaction-hash> <treasury-address> [--hcs <topic> <sequence>]");
+    if (!mode || !ownerInput || (extra.length &&
+        ((flag !== "--hcs" && flag !== "--decision") || !topic || !sequence || extra.length !== 3))) {
+      throw new Error("Usage: pnpm treasury --verify <transaction-hash> <treasury-address> [--hcs|--decision <topic> <sequence>]");
     }
     const evidence = await verifySwap(mode.toLowerCase(), getAddress(ownerInput));
     if (topic && sequence) {
       if (evidence.state !== "verified") throw new Error("A failed swap cannot have a verified treasury HCS publication");
-      const publication = await verifyTreasuryPublication(evidence, { topic, sequence });
-      console.log(JSON.stringify({ ...evidence, publication }, null, 2));
+      const reference = { topic, sequence };
+      const verified = flag === "--decision" ? await verifyTreasuryDecision(evidence, reference)
+        : { publication: await verifyTreasuryPublication(evidence, reference) };
+      console.log(JSON.stringify({ ...evidence, ...verified }, null, 2));
     } else {
       console.log(JSON.stringify(evidence, null, 2));
     }
