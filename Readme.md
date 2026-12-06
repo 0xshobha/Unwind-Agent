@@ -1,5 +1,53 @@
 # Clade: AI agents that earn their keep, evolve, or die
 
+**Live:** dashboard https://clade-snowy.vercel.app/dashboard · agents https://shallot-bulb-chastise.ngrok-free.dev · every transaction and HCS message in [VERIFICATION.md](VERIFICATION.md).
+
+## Run locally on Hedera testnet
+
+Everything below runs against Hedera testnet (payments, accounts, HCS, SaucerSwap) and Sepolia (ENSv2). No mocks: each command either reads live chain state or sends a real testnet transaction and verifies it on Mirror Node or Etherscan.
+
+**1. Get testnet funds.** A Hedera testnet ECDSA account from https://portal.hedera.com (it comes with HBAR) and a little Sepolia ETH from any Sepolia faucet (for example https://cloud.google.com/application/blockchain/faucet/ethereum/sepolia).
+
+**2. Configure.** `cp .env.example .env`. Every variable has a comment saying what it is and where it comes from. Secrets are marked `SECRET`. Fill in at least `CLADE_HCS_OPERATOR`, `CLADE_HCS_OPERATOR_KEY`, `CLADE_LLM_*` (any OpenAI-compatible endpoint, for example Groq), `CLADE_SEPOLIA_RPC` and `CLADE_SEPOLIA_PRIVATE_KEY`. Scripts write every ID they create back into `.env` themselves. They never print keys.
+
+**3. Check.** `pnpm install && pnpm preflight` prints a PASS / FAIL / SKIP table covering:
+- env vars per feature
+- RPC, Mirror Node, the x402 facilitator and the LLM endpoint
+- balances
+- that each key controls its account
+- that every contract address has code (ERC-8004, SaucerSwap, ENSv2, Bloxchain)
+
+**4. Create the fleet (once).**
+
+| Command | What it does |
+|---|---|
+| `pnpm bootstrap --send` | Quant and Forge accounts plus the HCS ledger topic |
+| `pnpm fleet:add-quants quant-alder:4500000 quant-birch:8000000 --send` | Two more genesis Quants (builder funded, recorded as BOOTSTRAP) |
+| `pnpm identity:register <endpoint> <wallet> --agent quant --send` | ERC-8004 identity on Hedera (repeat for forge) |
+| `pnpm ens:setup clade.eth --send` | ENSv2 namespace, one resolver per agent, records written in the same transaction |
+| `pnpm ens:delegate quant --send` | Scoped price-only ENS delegate |
+| `pnpm control create` | HCS kill-switch topic |
+| `pnpm treasury:setup 25 --send` | Treasurer account plus audit topic. Swaps stay in dry run until `CLADE_TREASURY_DRY_RUN=false` |
+| `pnpm governance:setup --send` | Bloxchain governed account: only `UserRegistry.register` is allowed, with separate requester and approver roles and a 1 day time lock |
+
+**5. Run.**
+- `pnpm dev` runs the API and dashboard for development.
+- `pnpm agents:start` runs the live fleet: Quants, Forge, the 3-hour epoch selector, HCS publishing, ENS pricing and the treasury loop.
+- Expose port 4021 over HTTPS (we use a free ngrok domain) and set `CLADE_PUBLIC_ORIGIN` to it.
+
+**6. Use it.**
+
+| Command | What it does |
+|---|---|
+| `pnpm buy quant.clade.eth 0.0.1183558` | Discover an agent by ENS name and pay it over x402 |
+| `pnpm control pause` / `pnpm control resume` | Fleet-wide kill switch (agents answer 503 within seconds) |
+| `pnpm treasury 100000000 --simulate <treasury EVM address>` | Guarded SaucerSwap plan (`--send` swaps for real once dry run is off) |
+| `pnpm governance:register <label> <owner> <resolver> --send` | Time-locked request for a new agent name; `pnpm governance:verify` shows held / ready / completed |
+| `CLADE_BLOX_PENDING_REQUEST=<id> pnpm governance:reject` | Shows the forbidden calls the governed account rejects |
+| `pnpm retire send <epoch> <account>` | Retires a Quant the selector paused: AccountDelete sweeps its HBAR to the treasury, checked on Mirror Node, DEATH is published to HCS |
+
+The dashboard's token report also takes HashPack payments from any visitor.
+
 ## Local build
 
 Clade uses Next.js App Router, React and TypeScript for the dashboard, and Express for x402, Hedera queries and the SQLite ledger. The production build serves both from the same origin. Token-control reports use live Hedera testnet Mirror Node data. Reports identify token controls such as pause, freeze, and supply keys and include the source URL. The architecture below describes the broader Clade proposal. A signed team purchase, paid Forge inference, and HCS receipt publication are verified on Hedera testnet. The independent-buyer sale, live ENS setup, treasury swap, and live governance verification remain open.
@@ -174,7 +222,7 @@ Run `pnpm governance:approve <request-id> <agent-label> <owner-address> <resolve
 
 ### Treasury dry run and limits
 
-Run `pnpm treasury 100000000 --quote` for a live quote to swap 1 HBAR into SAUCE on the allowlisted Hedera testnet SaucerSwap V1 pool. Use `--simulate <treasury-address>` instead of `--quote` to check the actual account and transaction. Configure `CLADE_TREASURY_RESERVE_TINYBAR`, `CLADE_TREASURY_MAX_FEE_TINYBAR`, and `CLADE_TREASURY_MIN_SAUCE_ATOMIC`. The swap requires preserving the reserve, caps amount plus fees at 10% of free HBAR, limits price movement to 1%, and enforces the higher configured output floor. Set `CLADE_TREASURY_MAX_NOTIONAL_TINYBAR` for an additional absolute limit on simulations and sends. With `CLADE_TREASURY_DRY_RUN=1`, a send request simulates without paying for advice or submitting a swap. An explicit `--send` outside dry-run mode requires the simulation wallet's testnet key and is limited to three attempts per UTC day. [SaucerSwap testnet deployment references](https://github.com/hedera-dev/hak-saucerswap-plugin)
+Run `pnpm treasury 100000000 --quote` for a live quote to swap 1 HBAR into SAUCE on the allowlisted Hedera testnet SaucerSwap V1 pool. Use `--simulate <treasury-address>` instead of `--quote` to check the actual account and transaction. Configure `CLADE_TREASURY_RESERVE_TINYBAR`, `CLADE_TREASURY_MAX_FEE_TINYBAR`, and `CLADE_TREASURY_MIN_SAUCE_ATOMIC`. The swap requires preserving the reserve, caps amount plus fees at 10% of free HBAR, limits price movement to 1%, and enforces the higher configured output floor. Set `CLADE_TREASURY_MAX_NOTIONAL_TINYBAR` to cap simulations and sends. A send request defaults to simulation, without paying for advice or submitting a swap. A live `--send` requires `CLADE_TREASURY_DRY_RUN=false` and the simulation wallet's testnet key and is limited to three attempts per UTC day. [SaucerSwap testnet deployment references](https://github.com/hedera-dev/hak-saucerswap-plugin)
 
 The simulation shows the padded gas fee in tinybars, the configured fee cap, the fee allowance under the spending rule, and any funding shortfall. The December 5, 2026 rehearsal returned a live quote for 0.01 HBAR but stopped at both fee checks. The padded estimate was 2.14382295 HBAR, against a 1 HBAR configured fee cap and a 0.41077657 HBAR allowance after preserving the rehearsal's 1 HBAR reserve. The run ended in `blocked` before signing. A second read-only simulation later that day estimated a 2.19823470 HBAR padded fee and a 0.21746415 HBAR spending allowance on the rehearsal payer. Its balance was 19.80770542 HBAR below the amount required by the 10% rule and the fee also exceeded the configured 1 HBAR cap. [Hedera smart contract fee model](https://hedera.com/blog/pricing-smart-contracts/)
 
@@ -441,7 +489,7 @@ For the public checkout rehearsal, append `--wallet-settlement <quant-transactio
 
 To add a Quant to the hosted fleet, set `CLADE_ADDITIONAL_QUANTS` in the host secret store to a JSON array of objects with `label`, `account`, `privateKey`, and optional `priceTinybar`. Each label starts with `quant-` and each signing key must match its active Hedera testnet account. For a parent-funded child, use the confirmed birth label and account ID. Its initial price defaults to the recorded birth price. A recorded team-funded addition also keeps its original label and account pairing. For example, Quant Alder serves reports under `/a/quant-alder/tokens/<id>` and decisions under `/a/quant-alder/decide`. It uses its own SQLite ledger on the persistent disk and enters the selector after the first epoch close following its account creation. Additional Quants share Forge's provider cap. Remove a retired account and its key from the host configuration.
 
-The deployed worker waits one minute after a UTC epoch closes, then checks the latest closed window every 30 seconds. It records the latest eligible decision once, applies it to both paid agents through their shared selector, and publishes unpublished decisions using the existing HCS outbox. With a dedicated testnet treasury and all guard settings configured, it reserves at most one swap attempt per epoch before invoking the capped SaucerSwap path. Set `CLADE_TREASURY_DRY_RUN=1` to rehearse the automated path using only a public treasury address and limits. The simulation uses its own once-per-epoch reservation and leaves that epoch's live swap attempt available. [Render Blueprint reference](https://render.com/docs/blueprint-spec)
+The deployed worker waits one minute after a UTC epoch closes, then checks the latest closed window every 30 seconds. It records the latest eligible decision once, applies it to both paid agents through their shared selector, and publishes unpublished decisions using the existing HCS outbox. With a dedicated testnet treasury and all guard settings configured, it reserves at most one swap attempt per epoch before invoking the capped SaucerSwap path. Leave `CLADE_TREASURY_DRY_RUN=true` or unset to rehearse the automated path using only a public treasury address and limits. The simulation uses its own once-per-epoch reservation and leaves that epoch's live swap attempt available. [Render Blueprint reference](https://render.com/docs/blueprint-spec)
 
 To enable the spending kill switch on both hosted agents, configure `CLADE_CONTROL_TOPIC` and `CLADE_CONTROL_OPERATOR` in the host environment. Use a dedicated Hedera testnet topic. The designated payer submits the plain UTF-8 message `PAUSE` or `RESUME`. Quant and Forge poll Mirror Node every three seconds and accept only messages with that payer and topic. A control feed unavailable for 15 seconds stops new paid requests and automated swaps until Mirror Node confirms the control state. An in-flight settlement may still finish. On December 5 the local paid Quant API switched from HTTP 402 to 503 in 3.8 seconds after the operator submitted PAUSE and restored HTTP 402 in 6.4 seconds after RESUME. Each duration includes transaction submission and Mirror Node indexing. [PAUSE, sequence 1](https://testnet.mirrornode.hedera.com/api/v1/topics/0.0.11747388/messages/1) · [RESUME, sequence 2](https://testnet.mirrornode.hedera.com/api/v1/topics/0.0.11747388/messages/2)
 

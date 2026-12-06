@@ -39,12 +39,13 @@ function recordOpinions(ledger: ReturnType<typeof openLedger>, epoch: number) {
 }
 
 test("treasury dry run stops sends and the notional ceiling blocks simulation and send", () => {
-  assert.equal(treasuryExecutionMode("send", 8n, 8n, "1"), "simulate");
-  assert.equal(treasuryExecutionMode("send", 8n, 8n, "0"), "send");
+  assert.equal(treasuryExecutionMode("send", 8n, 8n, "true"), "simulate");
+  assert.equal(treasuryExecutionMode("send", 8n, 8n, "false"), "send");
   assert.equal(treasuryExecutionMode("quote", 9n, 8n, undefined), "quote");
-  assert.throws(() => treasuryExecutionMode("send", 9n, 8n, "0"), /exceeds CLADE_TREASURY_MAX_NOTIONAL/);
+  assert.throws(() => treasuryExecutionMode("send", 9n, 8n, "false"), /exceeds CLADE_TREASURY_MAX_NOTIONAL/);
   assert.throws(() => treasuryExecutionMode("simulate", 9n, 8n, undefined), /exceeds CLADE_TREASURY_MAX_NOTIONAL/);
-  assert.throws(() => treasuryExecutionMode("send", 8n, undefined, "true"), /must be 0 or 1/);
+  assert.equal(treasuryExecutionMode("send", 8n, 8n, undefined), "simulate");
+  assert.throws(() => treasuryExecutionMode("send", 8n, 8n, "0"), /must be true or false/);
 });
 
 test("treasury uses the higher of the strategy floor and the slippage floor", () => {

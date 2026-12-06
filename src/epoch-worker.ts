@@ -1,4 +1,6 @@
 import { execFile } from "node:child_process";
+import { readFileSync } from "node:fs";
+import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { openLedger } from "./ledger.ts";
@@ -51,13 +53,18 @@ export function startEpochWorker(fleet: string, selectorPath: string, environmen
   const auditTopic = environment.CLADE_TREASURY_AUDIT_TOPIC;
   const treasury = auditTopic && environment.CLADE_LEDGER_PATH
     ? openLedger(environment.CLADE_LEDGER_PATH, new Set(), new Set()) : undefined;
+  // Every agent ledger in the roster: their verified payments are published to the HCS ledger topic.
+  const ledgerTopic = environment.CLADE_HCS_TOPIC;
+  const roster: { ledger?: string }[] = ledgerTopic ? JSON.parse(readFileSync(fleet, "utf8")) : [];
+  const agentLedgers = [...new Set(roster.flatMap(({ ledger }) => ledger ? [resolve(dirname(fleet), ledger)] : []))]
+    .map((path) => ({ path, ledger: openLedger(path, new Set(), new Set()) }));
   let running: Promise<void> | undefined;
   let stopping = false;
-  async function command(script: string, args: string[]) {
+  async function command(script: string, args: string[], extra: NodeJS.ProcessEnv = {}) {
     if (stopping) return;
     const path = fileURLToPath(new URL(script, import.meta.url));
     const result = await execute(process.execPath, [path, ...args], {
-      env: { ...environment, CLADE_SELECTOR_PATH: selectorPath }, timeout: 90_000, maxBuffer: 64 * 1024,
+      env: { ...environment, CLADE_SELECTOR_PATH: selectorPath, ...extra }, timeout: 90_000, maxBuffer: 64 * 1024,
     });
     if (result.stdout.trim()) console.log(result.stdout.trim());
   }
@@ -75,6 +82,16 @@ export function startEpochWorker(fleet: string, selectorPath: string, environmen
     if (treasury.pendingTreasurySwaps().length || treasury.hasTreasuryAdviceWork()) await command("./treasury.js", ["--reconcile"]);
     if (treasury.treasuryPublications.next(auditTopic)) await command("./hcs.js", ["treasury"]);
     if (treasury.marketPublications.next(auditTopic)) await command("./hcs.js", ["market"]);
+  }
+
+  // One message per verified payment, oldest first, a few per tick so a backlog drains without long stalls.
+  async function publishSettlements() {
+    if (!ledgerTopic) return;
+    for (const { path, ledger } of agentLedgers) {
+      for (let sent = 0; sent < 5 && !stopping && ledger.settlementPublications.next(ledgerTopic); sent++) {
+        await command("./hcs.js", ["settlement"], { CLADE_LEDGER_PATH: path });
+      }
+    }
   }
 
   function tick() {
@@ -97,6 +114,8 @@ export function startEpochWorker(fleet: string, selectorPath: string, environmen
       .catch((error: unknown) => logFailure("ENS pricing", error))
       .then(publishTreasuryAudit)
       .catch((error: unknown) => logFailure("treasury audit", error))
+      .then(publishSettlements)
+      .catch((error: unknown) => logFailure("settlement ledger", error))
       .finally(() => { running = undefined; });
   }
 
@@ -108,5 +127,6 @@ export function startEpochWorker(fleet: string, selectorPath: string, environmen
     await running;
     state.close();
     treasury?.close();
+    for (const { ledger } of agentLedgers) ledger.close();
   };
 }

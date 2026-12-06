@@ -68,9 +68,10 @@ async function run() {
     }
     const dryRun = treasuryDryRun(process.env.CLADE_TREASURY_DRY_RUN);
     const treasury = ["CLADE_TREASURY_AUTO_AMOUNT_TINYBAR", "CLADE_TREASURY_ADDRESS",
-      "CLADE_TREASURY_RESERVE_TINYBAR", "CLADE_TREASURY_MAX_FEE_TINYBAR", "CLADE_TREASURY_MIN_SAUCE_ATOMIC"];
+      "CLADE_TREASURY_RESERVE_TINYBAR", "CLADE_TREASURY_MAX_FEE_TINYBAR", "CLADE_TREASURY_MIN_SAUCE_ATOMIC",
+      "CLADE_TREASURY_MAX_NOTIONAL_TINYBAR"];
     if (treasury.some((name) => process.env[name]) && !treasury.every((name) => process.env[name])) {
-      throw new Error("Configure the treasury address, automated amount, reserve, fee cap and output floor together");
+      throw new Error("Configure the treasury address, automated amount, reserve, fee cap, output floor and notional cap together");
     }
     if (process.env.CLADE_TREASURY_AUTO_AMOUNT_TINYBAR && !dryRun && ![
       "CLADE_TREASURY_PRIVATE_KEY", "CLADE_TREASURY_ADVISERS", "CLADE_TREASURY_HEDERA_ACCOUNT",

@@ -1,8 +1,10 @@
 export const weibarsPerTinybar = 10_000_000_000n;
 
 export function treasuryDryRun(dryRun: string | undefined) {
-  if (dryRun && dryRun !== "0" && dryRun !== "1") throw new Error("CLADE_TREASURY_DRY_RUN must be 0 or 1");
-  return dryRun === "1";
+  if (dryRun && dryRun !== "true" && dryRun !== "false") {
+    throw new Error("CLADE_TREASURY_DRY_RUN must be true or false");
+  }
+  return dryRun !== "false";
 }
 
 export function treasuryExecutionMode(

@@ -11,7 +11,7 @@ test("the worker waits for the close, publishes the saved epoch, and does not re
   const topic = "0.0.20";
   const transaction = "0.0.21-1796462050-320372104";
   const environment = { CLADE_GENEALOGY_TOPIC: topic, CLADE_TREASURY_AUTO_AMOUNT_TINYBAR: "1000000",
-    CLADE_TREASURY_ADDRESS: "0x1111111111111111111111111111111111111111" };
+    CLADE_TREASURY_ADDRESS: "0x1111111111111111111111111111111111111111", CLADE_TREASURY_DRY_RUN: "false" };
   const called: string[] = [];
   async function command(script: string, args: string[]) {
     called.push(script);
@@ -46,7 +46,6 @@ test("an automated treasury simulation leaves the same epoch's live attempt avai
   const env = {
     CLADE_TREASURY_AUTO_AMOUNT_TINYBAR: "1000000",
     CLADE_TREASURY_ADDRESS: "0x1111111111111111111111111111111111111111",
-    CLADE_TREASURY_DRY_RUN: "1",
   };
   const calls: string[][] = [];
   const command = async (script: string, args: string[]) => {
@@ -57,9 +56,9 @@ test("an automated treasury simulation leaves the same epoch's live attempt avai
     await runEpochCycle(state, "fleet.json", env, command, now, () => false);
     await runEpochCycle(state, "fleet.json", env, command, now);
     assert.deepEqual(calls, [["1000000", "--simulate", env.CLADE_TREASURY_ADDRESS]]);
-    await runEpochCycle(state, "fleet.json", { ...env, CLADE_TREASURY_DRY_RUN: "0" }, command, now, () => false);
+    await runEpochCycle(state, "fleet.json", { ...env, CLADE_TREASURY_DRY_RUN: "false" }, command, now, () => false);
     assert.equal(calls.length, 1);
-    await runEpochCycle(state, "fleet.json", { ...env, CLADE_TREASURY_DRY_RUN: "0" }, command, now);
+    await runEpochCycle(state, "fleet.json", { ...env, CLADE_TREASURY_DRY_RUN: "false" }, command, now);
     assert.deepEqual(calls.at(-1), ["1000000", "--send", env.CLADE_TREASURY_ADDRESS]);
   } finally {
     state.close();

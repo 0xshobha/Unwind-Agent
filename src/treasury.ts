@@ -128,10 +128,12 @@ async function run() {
     throw new Error("Usage: pnpm treasury <tinybars> --quote | --simulate <treasury address> | --send <treasury address>");
   }
   const owner = ownerInput ? getAddress(ownerInput) : undefined;
-  const maximum = process.env.CLADE_TREASURY_MAX_NOTIONAL_TINYBAR;
+  const maximum = mode === "--quote" ? undefined : tinybars(
+    process.env.CLADE_TREASURY_MAX_NOTIONAL_TINYBAR, "CLADE_TREASURY_MAX_NOTIONAL_TINYBAR",
+  );
   const execution = treasuryExecutionMode(
     mode === "--quote" ? "quote" : mode === "--simulate" ? "simulate" : "send",
-    amount, mode !== "--quote" && maximum ? tinybars(maximum, "CLADE_TREASURY_MAX_NOTIONAL_TINYBAR") : undefined,
+    amount, maximum,
     process.env.CLADE_TREASURY_DRY_RUN,
   );
   const client = identityClient();
