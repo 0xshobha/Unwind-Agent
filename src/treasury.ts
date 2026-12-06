@@ -3,7 +3,7 @@ import { privateKeyToAccount } from "viem/accounts";
 import { hederaTestnet } from "viem/chains";
 import { identityClient } from "./identity.ts";
 import { openLedger } from "./ledger.ts";
-import { exceedsCombinedTreasuryBudget, guardAdviceBudget, guardTreasurySwap, treasuryGasBudget, weibarsPerTinybar } from "./treasury-policy.ts";
+import { exceedsCombinedTreasuryBudget, guardAdviceBudget, guardTreasurySwap, treasuryExecutionMode, treasuryGasBudget, weibarsPerTinybar } from "./treasury-policy.ts";
 import { adviceVote, chooseAdvisers, collectVerifiedAdvice, TreasuryAdviceError } from "./treasury-advice.ts";
 import { treasurySenderMatches, treasuryTransferEvidence } from "./treasury-evidence.ts";
 import { createControlTopic } from "./control-topic.ts";
@@ -115,6 +115,12 @@ async function run() {
   if (mode !== "--quote" && mode !== "--simulate" && mode !== "--send") {
     throw new Error("Usage: pnpm treasury <tinybars> --quote | --simulate <treasury address> | --send <treasury address>");
   }
+  const maximum = process.env.CLADE_TREASURY_MAX_NOTIONAL_TINYBAR;
+  const execution = treasuryExecutionMode(
+    mode === "--quote" ? "quote" : mode === "--simulate" ? "simulate" : "send",
+    amount, mode !== "--quote" && maximum ? tinybars(maximum, "CLADE_TREASURY_MAX_NOTIONAL_TINYBAR") : undefined,
+    process.env.CLADE_TREASURY_DRY_RUN,
+  );
   const client = identityClient();
   if (await client.getChainId() !== hederaTestnet.id) throw new Error("Treasury requires Hedera testnet");
   const [liveFactory, livePool, amounts] = await Promise.all([
@@ -161,9 +167,9 @@ async function run() {
     deadline: String(deadline), gas: String(gas), gasPrice: String(gasPrice), balanceTinybar: String(balance),
     estimatedFeeTinybar: String(budget.estimatedFee), availableFeeTinybar: String(budget.availableFee),
     feeCapTinybar: String(fees), fundingShortfallTinybar: String(budget.shortfall), overFeeCap: budget.overFeeCap,
-    state: blocked ? "blocked" : "simulated" }, null, 2));
+    state: blocked ? "blocked" : "simulated", dryRun: mode === "--send" && execution === "simulate" }, null, 2));
   if (blocked) throw new Error("The padded gas estimate exceeds the fee cap or the 10% spending limit");
-  if (mode !== "--send") return;
+  if (execution !== "send") return;
 
   const key = process.env.CLADE_TREASURY_PRIVATE_KEY;
   if (!key || !isHex(key) || size(key) !== 32) throw new Error("Set a dedicated Hedera testnet treasury signing key");

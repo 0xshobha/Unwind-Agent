@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { decodePaymentSignatureHeader, encodePaymentRequiredHeader, encodePaymentResponseHeader } from "@x402/core/http";
 import { PrivateKey, Transaction } from "@hiero-ledger/sdk";
-import { guardAdviceBudget, guardTreasurySwap, treasuryGasBudget } from "../src/treasury-policy.ts";
+import { guardAdviceBudget, guardTreasurySwap, treasuryExecutionMode, treasuryGasBudget } from "../src/treasury-policy.ts";
 import { normalizeTransactionId, openLedger } from "../src/ledger.ts";
 import { collectVerifiedAdvice } from "../src/treasury-advice.ts";
 import { marketSource } from "../src/forecast.ts";
@@ -35,6 +35,15 @@ function recordOpinions(ledger: ReturnType<typeof openLedger>, epoch: number) {
     ledger.recordTreasuryAdviceOpinion(epoch, payment.transaction, opinions[index]!);
   }
 }
+
+test("treasury dry run stops sends and the notional ceiling blocks simulation and send", () => {
+  assert.equal(treasuryExecutionMode("send", 8n, 8n, "1"), "simulate");
+  assert.equal(treasuryExecutionMode("send", 8n, 8n, "0"), "send");
+  assert.equal(treasuryExecutionMode("quote", 9n, 8n, undefined), "quote");
+  assert.throws(() => treasuryExecutionMode("send", 9n, 8n, "0"), /exceeds CLADE_TREASURY_MAX_NOTIONAL/);
+  assert.throws(() => treasuryExecutionMode("simulate", 9n, 8n, undefined), /exceeds CLADE_TREASURY_MAX_NOTIONAL/);
+  assert.throws(() => treasuryExecutionMode("send", 8n, undefined, "true"), /must be 0 or 1/);
+});
 
 test("treasury uses the higher of the strategy floor and the slippage floor", () => {
   assert.equal(guardTreasurySwap(base).amountOutMin, 990n);
