@@ -12,7 +12,7 @@ import { createControlTopic } from "./control-topic.ts";
 import { ledgerCsv } from "./ledger-csv.ts";
 import { hbarCloses, makeForecast, marketSource, type Forecast } from "./forecast.ts";
 import type { FleetSnapshot, TreasuryAuditDecision } from "./contracts.ts";
-import { createInference, factsFromReport, parseFacts, parseSignal } from "./inference.ts";
+import { createInference, factsFromReport, orchestrateInference, parseFacts, parseSignal } from "./inference.ts";
 import { normalizeTransactionId, openLedger, parseAccountList, summarizeLedgers, type LedgerEntries } from "./ledger.ts";
 import { inferencePriceFloor } from "./selector.ts";
 import { getTokenReport, isEntityId, TokenReportError } from "./token-report.ts";
@@ -97,8 +97,18 @@ export async function createCladeService(env: NodeJS.ProcessEnv, dependencies: {
     throw new Error("Wallet checkout requires a testnet recipient and a WalletConnect project ID");
   }
 
+  const fallbackEndpoint = env.CLADE_LLM_FALLBACK_ENDPOINT;
+  if ((fallbackEndpoint || env.CLADE_LLM_FALLBACK_API_KEY || env.CLADE_LLM_FALLBACK_MODEL) &&
+      (!env.CLADE_LLM_ENDPOINT || !fallbackEndpoint || !env.CLADE_LLM_FALLBACK_MODEL)) {
+    throw new Error("Configure the primary provider and both the fallback endpoint and model");
+  }
+  const fallback = fallbackEndpoint ? createInference(
+    new URL(fallbackEndpoint), env.CLADE_LLM_FALLBACK_API_KEY, required("CLADE_LLM_FALLBACK_MODEL"), fetch, 15_000,
+  ) : undefined;
   const provider = env.CLADE_LLM_ENDPOINT ? {
-    infer: createInference(new URL(env.CLADE_LLM_ENDPOINT), env.CLADE_LLM_API_KEY, required("CLADE_LLM_MODEL")),
+    infer: orchestrateInference(createInference(
+      new URL(env.CLADE_LLM_ENDPOINT), env.CLADE_LLM_API_KEY, required("CLADE_LLM_MODEL"), fetch, fallback ? 15_000 : undefined,
+    ), fallback),
     dailyLimit: boundedInteger("CLADE_LLM_DAILY_CALL_LIMIT"),
   } : undefined;
 
@@ -462,13 +472,14 @@ export async function createCladeService(env: NodeJS.ProcessEnv, dependencies: {
   });
 
   if (provider) app.post(forgeRoute, async (_request, response) => {
-    if (!allowControl(response)) return;
-    if (!ledger.reserveBudget("forge-provider-calls", 1n, provider.dailyLimit)) {
-      response.status(429).json({ error: "Forge reached its daily inference limit" });
-      return;
-    }
     try {
-      response.json(await provider.infer(response.locals.facts));
+      const assessment = await provider.infer(response.locals.facts, () => {
+        if (!allowControl(response)) return false;
+        if (ledger.reserveBudget("forge-provider-calls", 1n, provider.dailyLimit)) return true;
+        response.status(429).json({ error: "Forge reached its daily inference limit" });
+        return false;
+      });
+      if (assessment) response.json(assessment);
     } catch {
       response.status(502).json({ error: "Forge could not produce an assessment" });
     }
