@@ -1,25 +1,32 @@
+# Free Render web service: a standby public copy of the Clade agents (Quants and Forge with the same paid x402
+# routes and the same kill switch). CLADE_EPOCH_WORKER=off keeps every write to shared state on the main host
+# (pnpm agents:start), so epochs, HCS publishing, births, retirements and treasury swaps never run twice.
+# The free plan has no disk: the ledger lives in /tmp and starts empty after every restart or sleep.
+# Values marked sync: false are typed into the Render dashboard by the operator, never committed.
 services:
   - type: web
     name: clade
     runtime: node
-    plan: starter
+    plan: free
     buildCommand: corepack enable && pnpm install --frozen-lockfile && pnpm build
-    startCommand: node dist/rehearsal.js --hosted
+    startCommand: mkdir -p "$CLADE_DATA_DIR" && node dist/rehearsal.js --hosted
     healthCheckPath: /health
-    disk:
-      name: clade-data
-      mountPath: /var/data
-      sizeGB: 1
     envVars:
       - key: NODE_VERSION
         value: 22.22.0
       - key: CLADE_DATA_DIR
-        value: /var/data
+        value: /tmp/clade-data
+      - key: CLADE_EPOCH_WORKER
+        value: "off"
       - key: CLADE_QUANT_ACCOUNT
         sync: false
       - key: CLADE_QUANT_PRIVATE_KEY
         sync: false
       - key: CLADE_FORGE_ACCOUNT
+        sync: false
+      - key: CLADE_ADDITIONAL_QUANTS
+        sync: false
+      - key: CLADE_TEAM_ACCOUNTS
         sync: false
       - key: CLADE_LLM_ENDPOINT
         sync: false
@@ -45,5 +52,7 @@ services:
         sync: false
       - key: CLADE_HCS_MAX_FEE_TINYBAR
         value: "1000000"
+      - key: CLADE_WEB_ORIGIN
+        value: https://clade-snowy.vercel.app
       - key: CLADE_WALLETCONNECT_PROJECT_ID
         sync: false
